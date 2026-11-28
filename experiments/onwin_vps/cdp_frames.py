@@ -105,6 +105,8 @@ class CdpFrameFeed:
         self.last_target_url = ""
         self._next_id = 0
         self._session_lane: dict[str, str] = {}
+        self._session_parent: dict[str, str] = {}
+        self._lane_page: dict[str, str] = {}
         self._pending: dict[tuple[str, str], dict] = {}
         self._bodies: dict[int, dict] = {}
         self._fragments: list[bytes] = []
@@ -212,14 +214,31 @@ class CdpFrameFeed:
         elif method == "Network.loadingFinished":
             self._finished(params, parent if isinstance(parent, str) else "")
 
+    def _assign_lane(self, session_id: str, lane: str) -> None:
+        """Give a frame the sportsbook lane, including frames already attached."""
+        if not session_id or not lane:
+            return
+        self._session_lane[session_id] = lane
+        for child, parent_id in list(self._session_parent.items()):
+            if parent_id == session_id and self._session_lane.get(child) != lane:
+                self._assign_lane(child, lane)
+
     def _attach(self, params: dict, parent: str) -> None:
         child = str(params.get("sessionId") or "")
         if not child:
             return
         info = params.get("targetInfo") or {}
         url = str(info.get("url") or "")
-        lane = lane_for_target(url) or self._session_lane.get(parent, "")
+        if parent:
+            self._session_parent[child] = parent
+        direct = lane_for_target(url)
+        inherited = self._session_lane.get(parent, "") if parent else ""
+        lane = direct or inherited
         self._session_lane[child] = lane
+        if lane:
+            self._assign_lane(child, lane)
+        if direct:
+            self._lane_page[direct] = child
         self.targets_seen += 1
         if url:
             self.last_target_url = url
@@ -243,6 +262,36 @@ class CdpFrameFeed:
         if params.get("waitingForDebugger"):
             self._command("Runtime.runIfWaitingForDebugger", {}, child)
 
+    def reload_lane(self, lane: str, url: str = "") -> bool:
+        """Reload one sportsbook page without waiting for Playwright.
+
+        The command is sent on the browser socket and the loop keeps
+        reading. Waiting on the Playwright connection fills this socket
+        and Chrome then stops delivering later odds responses.
+        """
+        session_id = self._lane_page.get(lane)
+        if not session_id or not self.alive:
+            return False
+        if url:
+            self._command("Page.navigate", {"url": url}, session_id)
+        else:
+            self._command("Page.reload", {"ignoreCache": True}, session_id)
+        return self.alive
+
+    def nudge_lane(self, lane: str) -> None:
+        """Ask Chrome to treat the sportsbook page as visible."""
+        session_id = self._lane_page.get(lane)
+        if not session_id or not self.alive:
+            return
+        for method, params in (
+            ("Emulation.setFocusEmulationOverride", {"focus": True}),
+            ("Emulation.setIdleOverride", {"isUserActive": True, "isScreenUnlocked": True}),
+            ("Page.setWebLifecycleState", {"state": "active"}),
+        ):
+            self._command(method, params, session_id)
+            if not self.alive:
+                return
+
     def _response(self, params: dict, session_id: str) -> None:
         response = params.get("response") or {}
         url = str(response.get("url") or "")
@@ -254,7 +303,10 @@ class CdpFrameFeed:
         kind = feed_kind(url)
         if kind is None or int(response.get("status") or 0) >= 400:
             return
-        lane = self._session_lane.get(session_id) or lane_for_target(url)
+        lane = self._session_lane.get(session_id) or ""
+        if not lane:
+            lane = self._session_lane.get(self._session_parent.get(session_id, ""), "")
+        lane = lane or lane_for_target(url)
         self._pending[(session_id, request_id)] = {
             "url": url,
             "lane": lane,
@@ -343,10 +395,16 @@ class CdpFrameFeed:
         try:
             sock.settimeout(2)
             sock.sendall(frame)
-        except (TimeoutError, socket.timeout):
-            return
         except Exception:
+            # A short write leaves a partial websocket frame. Later odds
+            # events are then parsed as garbage and dropped. Close the
+            # socket so the loop opens a new one.
             self.alive = False
+            self.sock = None
+            try:
+                sock.close()
+            except Exception:
+                pass
         finally:
             try:
                 sock.settimeout(previous)

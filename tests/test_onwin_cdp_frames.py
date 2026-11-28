@@ -73,6 +73,87 @@ def test_attached_sportsbook_frame_gets_network_enabled_on_its_session():
     assert feed.targets_seen == 1
 
 
+def test_reload_uses_the_sportsbook_page_not_a_blob_frame():
+    feed = CdpFrameFeed()
+    feed.alive = True
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "page",
+                "targetInfo": {
+                    "type": "page",
+                    "url": "https://onwin4921.com/sportsbook/live/main-line/soccer",
+                },
+            },
+        }
+    )
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "sessionId": "page",
+            "params": {
+                "sessionId": "blob",
+                "targetInfo": {"type": "iframe", "url": "blob:https://onwin4921.com/abc"},
+            },
+        }
+    )
+    assert feed.reload_lane("live") is True
+    reloads = [item for item in feed.commands if item["method"] == "Page.reload"]
+    assert reloads[-1]["sessionId"] == "page"
+
+
+def test_a_frame_attached_before_its_page_inherits_the_lane():
+    feed = CdpFrameFeed()
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "sessionId": "page",
+            "params": {
+                "sessionId": "blob",
+                "targetInfo": {"type": "iframe", "url": "blob:https://onwin4921.com/abc"},
+            },
+        }
+    )
+    assert feed._session_lane["blob"] == ""
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "page",
+                "targetInfo": {
+                    "type": "page",
+                    "url": "https://onwin4921.com/sportsbook/prelive/main-line/soccer",
+                },
+            },
+        }
+    )
+    assert feed._session_lane["blob"] == "prematch"
+
+
+def test_a_short_socket_write_closes_the_feed():
+    feed = CdpFrameFeed()
+    feed.alive = True
+
+    class Stuck:
+        def gettimeout(self):
+            return 0
+
+        def settimeout(self, _value):
+            return None
+
+        def sendall(self, _data):
+            raise TimeoutError("timed out")
+
+        def close(self):
+            return None
+
+    feed.sock = Stuck()
+    feed._send_frame(b"abc")
+    assert feed.alive is False
+    assert feed.sock is None
+
+
 def test_attached_frame_is_not_paused_for_the_debugger():
     """Pausing odds responses left the sportsbook with no later polls."""
     feed = CdpFrameFeed()

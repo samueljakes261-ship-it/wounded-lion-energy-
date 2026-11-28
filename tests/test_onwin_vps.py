@@ -136,6 +136,8 @@ def test_vps_runner_does_not_launch_a_browser_or_touch_kolay():
     assert collector.count("bring_to_front") == 1
     assert "read_captured_body" in collector
     assert "Network.getResponseBody" in collector
+    assert 'session.send("Page.reload"' not in collector
+    assert "response.body()" not in collector
     listen = (ROOT / "experiments" / "onwin_vps" / "listen.py").read_text(encoding="utf-8")
     assert "getResponseBody" not in listen
     assert "page.goto" not in listen
@@ -482,7 +484,7 @@ def test_reload_cycles_use_60s_live_and_120s_prematch():
     source = (ROOT / "experiments" / "onwin_vps" / "collector.py").read_text(encoding="utf-8")
     assert "page.reload" in source
     assert "Each odds endpoint is parsed as it arrives." in source
-    assert "frameattached" in source
+    assert "CdpFrameFeed" in source
     from experiments.onwin_vps.collector import looks_like_onwin_feed
 
     assert looks_like_onwin_feed(

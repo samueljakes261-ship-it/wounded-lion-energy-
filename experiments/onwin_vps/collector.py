@@ -48,9 +48,7 @@ from experiments.onwin_vps.safety import OnwinVpsGuardError, validate_target
 from parsers.kolay90_prematch.login import is_challenge_text, read_tab_quickly
 from parsers.onwin.local_collector import (
     _open_tabs,
-    _owner_page,
     feed_kind,
-    page_lane,
     PREMATCH_REOPEN_SECONDS,
     resolve_lane,
     should_reload_live,
@@ -442,11 +440,12 @@ def _short(page, timeout_ms: int, action):
 
 
 def read_captured_body(session, request_id: str):
-    """Read one finished response on the collector loop.
+    """Read one finished response.
 
-    Called only from the loop. A debugger event must not call this.
-    The event would wait on the same connection it is running on, and
-    the live feed would stop.
+    The watch loop does not call this. Playwright's send waits until
+    Chrome answers, and Chrome will not answer while the browser socket
+    is unread. Odds bodies are taken on that socket instead, so a later
+    poll is not dropped.
     """
     result = session.send("Network.getResponseBody", {"requestId": request_id})
     body = result.get("body") or ""
@@ -459,24 +458,21 @@ def read_captured_body(session, request_id: str):
     return json.loads(body)
 
 
-def _hold_focus(session) -> None:
+def _hold_focus(session=None, feed=None) -> None:
     """Keep Chrome from treating the live tab as hidden.
 
     Raising the tab on a timer counted as a focus change. The sportsbook
-    then stopped its live poll. Focus is held on the debugger session
-    that is already attached to the open page.
+    then stopped its live poll. The nudge goes out on the browser socket.
+    A Playwright send here waits forever and the next odds responses are
+    never delivered.
     """
-    if session is None:
+    del session
+    if feed is None:
         return
-    for method, params in (
-        ("Emulation.setFocusEmulationOverride", {"focus": True}),
-        ("Emulation.setIdleOverride", {"isUserActive": True, "isScreenUnlocked": True}),
-        ("Page.setWebLifecycleState", {"state": "active"}),
-    ):
-        try:
-            session.send(method, params)
-        except Exception:
-            pass
+    try:
+        feed.nudge_lane("live")
+    except Exception:
+        pass
 
 
 def _page_text(page) -> str:
@@ -526,13 +522,16 @@ def looks_like_onwin_feed(url: str) -> bool:
     )
 
 
-def _reload_sportsbook(page, url: str, label: str, session=None) -> bool:
+def _reload_sportsbook(page, url: str, label: str, session=None, feed=None) -> bool:
     """Reload one sportsbook tab, or open it when the address has left.
 
     Returns True when a navigation was issued. The caller then reads
     odds endpoints as they arrive. A challenge, or a tab that is still
-    loading, is left alone.
+    loading, is left alone. The reload is sent on the browser socket.
+    Playwright's session.send waits with no timeout, and a reload that
+    never answered left both success times frozen.
     """
+    del session
     read = read_tab_quickly(page)
     if read is None:
         _log(f"{label} tab is still loading. Reload waits.")
@@ -544,21 +543,19 @@ def _reload_sportsbook(page, url: str, label: str, session=None) -> bool:
     marker = "sportsbook/live" if label == "live" else "sportsbook/prelive"
     on_book = marker in (page_url or "").lower()
     try:
-        if session is not None:
+        if feed is not None and feed.reload_lane(label, "" if on_book else url):
             if on_book:
                 _log(f"{label} reload started.")
-                session.send("Page.reload", {"ignoreCache": True})
             else:
                 _log(f"{label} tab left the sportsbook. Opening it for this cycle.")
-                session.send("Page.navigate", {"url": url})
             return True
-        page.set_default_timeout(20000)
+        page.set_default_timeout(5000)
         if on_book:
             _log(f"{label} reload started.")
-            page.reload(wait_until="commit", timeout=20000)
+            page.reload(wait_until="commit", timeout=5000)
         else:
             _log(f"{label} tab left the sportsbook. Opening it for this cycle.")
-            page.goto(url, wait_until="commit", timeout=20000)
+            page.goto(url, wait_until="commit", timeout=5000)
         return True
     except Exception as exc:
         _log(f"{label} reload did not finish ({type(exc).__name__}).")
@@ -832,115 +829,13 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 _write_status(book)
 
                 taps = {"live": LaneTap(), "prematch": LaneTap()}
-                sessions = {"live": None, "prematch": None}
-                body_sessions: dict[str, object] = {}
                 fallback: list = []
-
-                def _bind_network(session, lane_name: str) -> None:
-                    """Remember response ids on this target. Do not read bodies here."""
-                    tap = taps[lane_name]
-
-                    def request_will_be_sent(params):
-                        request = params.get("request") or {}
-                        post = request.get("postData")
-                        request_id = str(params.get("requestId") or "")
-                        if request_id:
-                            body_sessions[request_id] = session
-                        tap.note_request(
-                            request_id,
-                            str(request.get("url") or ""),
-                            str(request.get("method") or "GET"),
-                            request.get("headers") or {},
-                            post if isinstance(post, str) else None,
-                        )
-
-                    def response_received(params):
-                        response = params.get("response") or {}
-                        request_id = str(params.get("requestId") or "")
-                        if request_id:
-                            body_sessions[request_id] = session
-                        tap.note_response(
-                            request_id,
-                            str(response.get("url") or ""),
-                            int(response.get("status") or 0),
-                        )
-
-                    def loading_finished(params):
-                        tap.note_finished(str(params.get("requestId") or ""))
-
-                    def socket_frame(params):
-                        response = params.get("response") or {}
-                        payload = response.get("payloadData")
-                        if isinstance(payload, str):
-                            tap.note_socket(payload)
-
-                    session.on("Network.requestWillBeSent", request_will_be_sent)
-                    session.on("Network.responseReceived", response_received)
-                    session.on("Network.loadingFinished", loading_finished)
-                    session.on("Network.webSocketFrameReceived", socket_frame)
-
-                def _enable_network(session) -> None:
-                    session.send(
-                        "Network.enable",
-                        {
-                            "maxTotalBufferSize": 100 * 1024 * 1024,
-                            "maxResourceBufferSize": 50 * 1024 * 1024,
-                        },
-                    )
-
-                def _arm_frame(frame, lane_name: str) -> None:
-                    """Odds are requested from the sportsbook frame, not the shell."""
-                    try:
-                        session = context.new_cdp_session(frame)
-                        _enable_network(session)
-                    except Exception:
-                        return
-                    _bind_network(session, lane_name)
-
-                def _arm_cdp(page, lane_name: str):
-                    """Remember response ids. Do not read bodies here."""
-                    try:
-                        session = page.context.new_cdp_session(page)
-                        _enable_network(session)
-                        try:
-                            session.send("Page.enable")
-                        except Exception:
-                            pass
-                    except Exception as exc:
-                        _log(f"{lane_name} network listen was not attached ({type(exc).__name__}).")
-                        return None
-                    _bind_network(session, lane_name)
-                    try:
-                        session.send(
-                            "Target.setAutoAttach",
-                            {
-                                "autoAttach": True,
-                                "waitForDebuggerOnStart": False,
-                                "flatten": True,
-                            },
-                        )
-                    except Exception:
-                        pass
-                    if lane_name == "live":
-                        _hold_focus(session)
-                    try:
-                        for frame in page.frames:
-                            _arm_frame(frame, lane_name)
-                    except Exception:
-                        pass
-                    return session
-
-                for watched, lane_name in ((live_page, "live"), (prematch_page, "prematch")):
-                    sessions[lane_name] = _arm_cdp(watched, lane_name)
-                    try:
-                        watched.on(
-                            "frameattached",
-                            lambda frame, lane_name=lane_name: _arm_frame(frame, lane_name),
-                        )
-                    except Exception:
-                        pass
-                attached = sum(1 for session in sessions.values() if session is not None)
-                _log(f"Capturing responses on {attached} open tabs, including sportsbook frames.")
+                # Odds bodies are read on the browser socket only. Enabling
+                # Network on the Playwright connection as well made Chrome
+                # buffer every response twice. A later getResponseBody on
+                # that connection then waited forever, the socket was not
+                # read, and both polls stopped.
+                _log("Capturing odds responses on the browser socket.")
 
                 def _on_response(response):
                     # Bodies are read on the loop. The top-document debugger
@@ -1001,46 +896,17 @@ def run_forever(book: CollectionBook | None = None) -> int:
                         pass
 
                 def drain_tap(lane_name: str) -> None:
-                    session = sessions.get(lane_name)
                     tap = taps[lane_name]
-                    if session is not None:
-                        for request_id in tap.bodies_needed():
-                            owner = body_sessions.get(request_id) or session
-                            try:
-                                result = owner.send(
-                                    "Network.getRequestPostData",
-                                    {"requestId": request_id},
-                                )
-                            except Exception:
-                                tap.restore_body_request(request_id)
-                                continue
-                            tap.set_post_data(request_id, (result or {}).get("postData"))
                     for item in tap.take_ready():
+                        if item.get("kind") != "socket":
+                            continue
                         try:
-                            if item.get("kind") == "socket":
-                                apply_captured(
-                                    item["url"],
-                                    json.loads(item["payload"]),
-                                    lane_name,
-                                    kind="update",
-                                )
-                                continue
-                            url = item["url"]
-                            status = int(item.get("status") or 0)
-                            kind = feed_kind(url)
-                            if kind is None or status >= 400:
-                                _note_feed_url(url)
-                                if kind is not None:
-                                    book.note_traffic(kind, lane_name)
-                                    _write_status(book)
-                                continue
-                            owner = body_sessions.get(item["id"]) or session
-                            if owner is None:
-                                continue
-                            raw = read_captured_body(owner, item["id"])
-                            if raw is None:
-                                continue
-                            apply_captured(url, raw, lane_name)
+                            apply_captured(
+                                item["url"],
+                                json.loads(item["payload"]),
+                                lane_name,
+                                kind="update",
+                            )
                         except Exception as exc:
                             book.last_error = type(exc).__name__
                             _log(f"response skipped ({type(exc).__name__})")
@@ -1052,18 +918,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                     fallback.clear()
                     for response in batch:
                         try:
-                            url = response.url or ""
-                            kind = feed_kind(url)
-                            if kind is None:
-                                _note_feed_url(url)
-                                continue
-                            owner = _owner_page(response.request)
-                            lane_name = page_lane(owner, live_page, prematch_page) or "live"
-                            if response.status >= 400:
-                                book.note_traffic(kind, lane_name)
-                                _write_status(book)
-                                continue
-                            apply_captured(url, json.loads(response.body()), lane_name)
+                            _note_feed_url(response.url or "")
                         except Exception as exc:
                             book.last_error = type(exc).__name__
                             _log(f"response skipped ({type(exc).__name__})")
@@ -1090,7 +945,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                         seconds_since_awake=now - quiet["last_awake"],
                     ):
                         quiet["last_awake"] = now
-                        _hold_focus(sessions.get("live"))
+                        _hold_focus(feed=frame_feed)
                         try:
                             live_page.set_default_timeout(1500)
                             live_page.evaluate(KEEP_AWAKE_SOURCE)
@@ -1174,7 +1029,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                     live_page.bring_to_front()
                 except Exception:
                     pass
-                _hold_focus(sessions.get("live"))
+                _hold_focus(feed=frame_feed)
                 _write_status(book, force=True)
                 _log("Watching get_main_line.erisgaming. Ctrl+C stops only this collector.")
                 _log(f"tabs={len(context.pages)} live={book.live_page}")
@@ -1297,13 +1152,12 @@ def run_forever(book: CollectionBook | None = None) -> int:
                             page,
                             page_url,
                             lane_name,
-                            session=sessions.get(lane_name),
+                            feed=frame_feed,
                         ):
                             return False
                         if frame_feed is not None:
                             frame_feed.pump_for(2.0)
                         _pump_frames()
-                        sessions[lane_name] = _arm_cdp(page, lane_name)
                         _log(
                             f"{lane_name} cycle open for {int(interval)}s. "
                             "Each odds endpoint is parsed as it arrives."
