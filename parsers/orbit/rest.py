@@ -69,6 +69,43 @@ def _download_page(page, sports):
         ) from exc
 
 
+def _flatten_catalogue_rows(rows) -> list:
+    """Turn event wrappers into market rows.
+
+    A highlights page is sometimes a list of events, each holding its
+    markets underneath, instead of a flat marketCatalogueList. Those
+    wrappers have no marketId, so subscribing to them used to fail the
+    whole session before any price frame arrived.
+    """
+    flat = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        nested = None
+        if not row.get("marketId"):
+            for key in ("markets", "marketCatalogues", "marketCatalogue"):
+                value = row.get(key)
+                if (
+                    isinstance(value, list)
+                    and value
+                    and isinstance(value[0], dict)
+                    and (value[0].get("marketId") or value[0].get("runners"))
+                ):
+                    nested = value
+                    break
+        if not nested:
+            flat.append(row)
+            continue
+        for market in nested:
+            if not isinstance(market, dict):
+                continue
+            if "event" not in market and isinstance(row.get("event"), dict):
+                market = dict(market)
+                market["event"] = row["event"]
+            flat.append(market)
+    return flat
+
+
 def catalogue_markets(data) -> list:
     """Rows from the in-play highlights body.
 
@@ -77,74 +114,102 @@ def catalogue_markets(data) -> list:
     empty instead of raising, so one odd response does not drop the session.
     """
     if isinstance(data, list):
-        return [row for row in data if isinstance(row, dict)]
+        rows = [row for row in data if isinstance(row, dict)]
+        return _flatten_catalogue_rows(rows)
     if not isinstance(data, dict):
         return []
     catalogue = data.get("marketCatalogueList")
     if isinstance(catalogue, list):
-        return [row for row in catalogue if isinstance(row, dict)]
+        return _flatten_catalogue_rows(
+            [row for row in catalogue if isinstance(row, dict)]
+        )
     if isinstance(catalogue, dict):
         content = catalogue.get("content") or catalogue.get("markets") or []
         if isinstance(content, list):
-            return [row for row in content if isinstance(row, dict)]
+            return _flatten_catalogue_rows(
+                [row for row in content if isinstance(row, dict)]
+            )
     for key in ("content", "marketCatalogues", "marketCatalogue", "markets"):
         value = data.get(key)
         if isinstance(value, list):
-            return [row for row in value if isinstance(row, dict)]
+            return _flatten_catalogue_rows(
+                [row for row in value if isinstance(row, dict)]
+            )
         if isinstance(value, dict):
             inner = value.get("content") or value.get("markets")
             if isinstance(inner, list):
-                return [row for row in inner if isinstance(row, dict)]
+                return _flatten_catalogue_rows(
+                    [row for row in inner if isinstance(row, dict)]
+                )
     return []
 
 
+def page_is_last(data) -> bool:
+    if not isinstance(data, dict):
+        return True
+    catalogue = data.get("marketCatalogueList")
+    if isinstance(catalogue, dict) and catalogue.get("last") is True:
+        return True
+    if data.get("last") is True:
+        return True
+    return False
+
+
+LIVE_SPORTS = [
+    1,   # Soccer
+    2,   # Tennis
+    3,   # Golf
+    4,   # Cricket
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+]
+MAX_LIVE_PAGES = 40
+
+
+def fetch_live_page(page: int):
+    """One highlights page and whether the catalogue says it is the last."""
+    data = _download_page(page, LIVE_SPORTS)
+    return catalogue_markets(data), page_is_last(data)
+
+
 def get_all_live_markets():
-
-    sports = [
-        1,   # Soccer
-        2,   # Tennis
-        3,   # Golf
-        4,   # Cricket
-        5,
-        6,
-        7,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-        16,
-        17,
-        18,
-        19,
-        20,
-    ]
-
     all_markets = []
-
+    seen = set()
     page = 0
 
-    while True:
-
-        data = _download_page(page, sports)
-
-        markets = catalogue_markets(data)
-
+    while page <= MAX_LIVE_PAGES:
+        markets, last_page = fetch_live_page(page)
         if not markets:
             break
-
-        all_markets.extend(markets)
-        catalogue = data.get("marketCatalogueList") if isinstance(data, dict) else None
-        last_page = False
-        if isinstance(catalogue, dict) and catalogue.get("last") is True:
-            last_page = True
-        if isinstance(data, dict) and data.get("last") is True:
-            last_page = True
+        fresh = []
+        for market in markets:
+            market_id = market.get("marketId") if isinstance(market, dict) else None
+            if market_id and market_id in seen:
+                continue
+            if market_id:
+                seen.add(market_id)
+            fresh.append(market)
+        # The same page coming back again used to keep this loop in
+        # "connecting", which the dashboard reports as STARTING.
+        if not fresh:
+            break
+        all_markets.extend(fresh)
         page += 1
-        if last_page or page > 40:
+        if last_page or page > MAX_LIVE_PAGES:
             break
 
     return all_markets

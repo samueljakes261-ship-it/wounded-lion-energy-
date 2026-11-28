@@ -4,7 +4,8 @@ import time
 from parsers.orbit.adapter import OrbitAdapter
 from parsers.orbit.client import OrbitWebSocketClient, is_orbit_heartbeat
 from parsers.orbit.parser import OrbitParser
-from parsers.orbit.rest import get_all_live_markets
+from parsers.orbit.rest import fetch_live_page, get_all_live_markets
+from parsers.orbit_prematch.catalogue import normalize_prematch_market
 
 
 # How often to re-fetch the REST market catalogue while a WebSocket
@@ -20,6 +21,7 @@ CATALOGUE_REFRESH_SECONDS = 60
 # typically heartbeats well under this; a 30s wait that ignored
 # heartbeats was the production reconnect storm.
 SOCKET_SILENCE_SECONDS = 60
+SUBSCRIBE_YIELD_EVERY = 25
 
 
 class OrbitFeed:
@@ -43,6 +45,7 @@ class OrbitFeed:
         self._subscribed_ids = set()
         self._last_catalogue_refresh = 0.0
         self._catalogue_task = None
+        self._bootstrap_task = None
         # selection_id -> last known {"back", "lay", "traded_volume"},
         # shared across every receive_next() call for the lifetime of
         # this session. Orbit only repeats a runner's ladder in a frame
@@ -167,34 +170,118 @@ class OrbitFeed:
     # frames on the same socket for as long as the session lives.
     # ------------------------------------------------------------------
 
+    def _prepare_market(self, market):
+        """Fill the fields the live parser requires, or skip the row."""
+        if not isinstance(market, dict):
+            return None
+        market = normalize_prematch_market(market)
+        market_id = market.get("marketId")
+        event = market.get("event") or {}
+        if not market_id or not event.get("id"):
+            return None
+        if not event.get("homeTeam") or not event.get("awayTeam"):
+            return None
+        if not market.get("runners"):
+            return None
+        return market
+
+    async def _subscribe_markets(self, markets):
+        added = 0
+        for market in markets:
+            prepared = self._prepare_market(market)
+            if prepared is None:
+                continue
+            market_id = prepared["marketId"]
+            self._catalogue[market_id] = prepared
+            if market_id in self._subscribed_ids:
+                continue
+            await self.client.subscribe(market_id, prepared["event"]["id"])
+            self._subscribed_ids.add(market_id)
+            added += 1
+            if added % SUBSCRIBE_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+        return added
+
     async def connect_and_subscribe(self):
-        print("[ORBIT] Fetching live market catalogue...")
-        markets = await asyncio.to_thread(get_all_live_markets)
+        """Open the price socket from the first catalogue page.
 
-        for market in markets:
-            self._catalogue[market["marketId"]] = market
-
-        self._last_catalogue_refresh = time.monotonic()
-
-        await self.client.connect()
+        Waiting for every later page before the first subscribe left
+        the worker in "connecting". The dashboard reports that as
+        STARTING for as long as the rest of the book is still downloading.
+        """
+        print("[ORBIT] Fetching first live catalogue page...")
+        ws_task = asyncio.create_task(self.client.connect())
+        try:
+            markets, last_page = await asyncio.to_thread(fetch_live_page, 0)
+            await ws_task
+        except Exception:
+            if not ws_task.done():
+                ws_task.cancel()
+            try:
+                await ws_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            raise
         print("[ORBIT] Page ready")
-
-        print(f"[ORBIT] Subscribing to {len(markets)} live markets...")
-        for market in markets:
-            await self.client.subscribe(
-                market["marketId"],
-                market["event"]["id"],
+        added = await self._subscribe_markets(markets)
+        if added == 0:
+            sample = markets[0] if markets else None
+            keys = sorted(sample.keys()) if isinstance(sample, dict) else []
+            raise RuntimeError(
+                "Orbit live catalogue page returned no subscribable markets"
+                + (f" (row keys={keys})" if keys else "")
             )
-            self._subscribed_ids.add(market["marketId"])
-
+        print(
+            f"[ORBIT] Subscribing to {added} live markets "
+            f"from the first page"
+        )
+        self._last_catalogue_refresh = time.monotonic()
         self._closed = False
+        if last_page:
+            self._start_catalogue_refresh()
+        elif self._bootstrap_task is None or self._bootstrap_task.done():
+            self._bootstrap_task = asyncio.create_task(
+                self._bootstrap_remaining_pages(),
+                name="orbit-catalogue-bootstrap",
+            )
+        return len(self._subscribed_ids)
+
+    async def _bootstrap_remaining_pages(self):
+        try:
+            page = 1
+            while page <= 40 and not self._closed:
+                markets, last_page = await asyncio.to_thread(fetch_live_page, page)
+                if not markets:
+                    break
+                added = await self._subscribe_markets(markets)
+                if added:
+                    print(
+                        f"[ORBIT] Catalogue page {page}: subscribed to "
+                        f"{added} new market(s) "
+                        f"(total {len(self._subscribed_ids)})"
+                    )
+                else:
+                    break
+                page += 1
+                if last_page:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(
+                f"[ORBIT] WARNING: Remaining catalogue pages failed "
+                f"({type(exc).__name__}: {exc}); live session continues"
+            )
+        self._start_catalogue_refresh()
+
+    def _start_catalogue_refresh(self):
+        if self._closed:
+            return
         if self._catalogue_task is None or self._catalogue_task.done():
             self._catalogue_task = asyncio.create_task(
                 self._catalogue_refresh_loop(),
                 name="orbit-catalogue-refresh",
             )
-
-        return len(markets)
 
     async def _catalogue_refresh_loop(self):
         """
@@ -378,14 +465,15 @@ class OrbitFeed:
     async def close(self):
         self._closed = True
 
-        task = self._catalogue_task
-        self._catalogue_task = None
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+        for attr in ("_bootstrap_task", "_catalogue_task"):
+            task = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
         try:
             await self.client.close()

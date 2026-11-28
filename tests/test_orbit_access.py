@@ -65,3 +65,41 @@ def test_live_catalogue_accepts_the_prematch_wrapper():
     assert rows == [{"marketId": "1.1", "event": {"id": 9}}]
     assert orbit_rest.catalogue_markets({"marketCatalogueList": {}}) == []
     assert orbit_rest.catalogue_markets({"unexpected": True}) == []
+
+
+def test_live_catalogue_flattens_event_wrappers():
+    rows = orbit_rest.catalogue_markets(
+        {
+            "marketCatalogueList": {
+                "content": [
+                    {
+                        "event": {"id": 9, "name": "Home vs Away"},
+                        "markets": [
+                            {"marketId": "1.1", "runners": [{"selectionId": 1}]}
+                        ],
+                    }
+                ]
+            }
+        }
+    )
+    assert rows[0]["marketId"] == "1.1"
+    assert rows[0]["event"]["id"] == 9
+
+
+def test_repeated_highlights_page_does_not_keep_paging(monkeypatch):
+    page = {
+        "marketCatalogueList": {
+            "content": [{"marketId": "1.1", "event": {"id": 9}}],
+            "last": False,
+        }
+    }
+    calls = []
+
+    def fake_download(page_no, sports):
+        calls.append(page_no)
+        return page
+
+    monkeypatch.setattr(orbit_rest, "_download_page", fake_download)
+    markets = orbit_rest.get_all_live_markets()
+    assert [row["marketId"] for row in markets] == ["1.1"]
+    assert calls == [0, 1]

@@ -72,6 +72,102 @@ async def test_true_socket_close_raises_connection_error():
         await feed.receive_next()
 
 
+def _market(market_id, event_id=9):
+    return {
+        "marketId": market_id,
+        "runners": [
+            {"selectionId": 1, "runnerName": "Home FC"},
+            {"selectionId": 2, "runnerName": "Away FC"},
+            {"selectionId": 3, "runnerName": "The Draw"},
+        ],
+        "event": {"id": event_id, "name": "Home FC vs Away FC"},
+        "competition": {"name": "Test League"},
+        "eventType": {"name": "Soccer"},
+        "marketName": "Match Odds",
+        "marketStartTime": 1_700_000_000_000,
+        "totalMatched": 10,
+    }
+
+
+@pytest.mark.anyio
+async def test_price_feed_starts_from_the_first_catalogue_page(monkeypatch):
+    pages = {
+        0: ([_market("1.1")], False),
+        1: ([_market("1.2", event_id=10)], True),
+    }
+    calls = []
+
+    def fake_page(page):
+        calls.append(page)
+        return pages[page]
+
+    monkeypatch.setattr("parsers.orbit.feed.fetch_live_page", fake_page)
+    feed = OrbitFeed()
+
+    async def connect():
+        return None
+
+    feed.client.connect = connect
+    feed.client.subscribe = _QueueClient([]).subscribe
+    subscribed = []
+
+    async def subscribe(market_id, event_id):
+        subscribed.append(market_id)
+
+    feed.client.subscribe = subscribe
+    count = await feed.connect_and_subscribe()
+    assert count == 1
+    assert calls == [0]
+    assert subscribed == ["1.1"]
+    await feed._bootstrap_task
+    assert subscribed == ["1.1", "1.2"]
+    await feed.close()
+
+
+@pytest.mark.anyio
+async def test_empty_first_page_does_not_look_like_a_live_session(monkeypatch):
+    monkeypatch.setattr(
+        "parsers.orbit.feed.fetch_live_page",
+        lambda page: ([], True),
+    )
+    feed = OrbitFeed()
+
+    async def connect():
+        return None
+
+    feed.client.connect = connect
+    with pytest.raises(RuntimeError, match="no subscribable markets"):
+        await feed.connect_and_subscribe()
+    await feed.close()
+
+
+@pytest.mark.anyio
+async def test_named_event_without_home_team_is_still_subscribed(monkeypatch):
+    row = _market("1.1")
+    row["event"] = {"id": 9, "name": "Home FC vs Away FC"}
+    monkeypatch.setattr(
+        "parsers.orbit.feed.fetch_live_page",
+        lambda page: ([row], True),
+    )
+    feed = OrbitFeed()
+
+    async def connect():
+        return None
+
+    subscribed = []
+
+    async def subscribe(market_id, event_id):
+        subscribed.append((market_id, event_id))
+
+    feed.client.connect = connect
+    feed.client.subscribe = subscribe
+    count = await feed.connect_and_subscribe()
+    assert count == 1
+    assert subscribed == [("1.1", 9)]
+    assert feed._catalogue["1.1"]["event"]["homeTeam"] == "Home FC"
+    await feed.close()
+
+
 @pytest.mark.anyio
 async def test_catalogue_refresh_failure_does_not_close_socket(monkeypatch):
     feed = _make_feed([ORBIT_HEARTBEAT])
