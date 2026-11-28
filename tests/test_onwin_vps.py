@@ -412,6 +412,10 @@ def test_local_snapshot_needs_no_ingest_token(tmp_path, monkeypatch):
     stored = store_local_snapshot([match], NOW)
     assert stored["accepted"] is True
     assert stored["count"] == 1
+    # The collector rewrites the same book on a later poll. That rewrite
+    # used to come back not_newer and last_live_success stopped moving.
+    again = store_local_snapshot([match], NOW)
+    assert again["accepted"] is True
     feed = live_feed(NOW)
     assert feed["event_count"] == 1
     peeked = peek_stored(NOW + timedelta(seconds=31))
@@ -434,6 +438,7 @@ def test_local_snapshot_needs_no_ingest_token(tmp_path, monkeypatch):
         collected_at=NOW,
         feed_type="prematch",
     )
+    assert store_prematch([prematch], NOW)["accepted"] is True
     assert store_prematch([prematch], NOW)["accepted"] is True
 
 

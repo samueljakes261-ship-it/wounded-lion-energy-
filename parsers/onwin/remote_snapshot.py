@@ -151,7 +151,7 @@ def _authorized(header: str) -> bool:
     return hmac.compare_digest(offered.encode("utf-8"), expected.encode("utf-8"))
 
 
-def _store_body(body: dict, current_time: datetime) -> dict:
+def _store_body(body: dict, current_time: datetime, *, force: bool = False) -> dict:
     if not isinstance(body, dict):
         raise IngestRejected(400, "body must be an object")
     rows = body.get("matches")
@@ -181,7 +181,11 @@ def _store_body(body: dict, current_time: datetime) -> dict:
     ]
     previous = _read()
     previous_collected = _parse_time((previous or {}).get("collected_at"))
-    if previous_collected is not None and current_time <= previous_collected:
+    if (
+        not force
+        and previous_collected is not None
+        and current_time <= previous_collected
+    ):
         return {"accepted": False, "reason": "not_newer"}
     stored = {
         "collected_at": _iso(current_time),
@@ -210,6 +214,7 @@ def store_local_snapshot(matches, now: datetime | None = None) -> dict:
     return _store_body(
         {"matches": [match_to_payload(match) for match in matches]},
         current_time,
+        force=True,
     )
 
 

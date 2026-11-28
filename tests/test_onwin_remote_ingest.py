@@ -82,6 +82,12 @@ def test_ingest_stores_live_rows_and_rejects_a_bad_token(snapshot_file):
     assert stored["matches"][0]["bookmaker"] == "OnWin"
     assert stored["matches"][0]["feed_type"] == "live"
     assert "cookie" not in json.dumps(stored)
+    stale = accept_remote_snapshot(
+        {"matches": [match_to_payload(_match())]},
+        "Bearer local-test-token",
+        NOW,
+    )
+    assert stale == {"accepted": False, "reason": "not_newer"}
     with pytest.raises(Exception) as rejected:
         accept_remote_snapshot(
             {"matches": [match_to_payload(_match())]},

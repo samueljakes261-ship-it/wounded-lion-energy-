@@ -323,7 +323,11 @@ def should_start_reload_cycle(
 
 
 def should_republish(*, seconds_since_network: float, hold_seconds: float) -> bool:
-    """True while the last good book is still inside its hold window."""
+    """True while the last good book is still inside its hold window.
+
+    The watch loop no longer stops rewriting at this window. A frozen
+    success time made the dashboard call a running collector degraded.
+    """
     return 0 <= seconds_since_network <= hold_seconds
 
 
@@ -632,16 +636,13 @@ def run_forever(book: CollectionBook | None = None) -> int:
     def publish_live(from_network: bool = True, heartbeat: bool = False) -> None:
         with publish_lock:
             matches = list(held["live"])
-            seen = held["live_at"]
             now = time.time()
             if not matches:
                 return
             if heartbeat or not from_network:
-                if not should_republish(
-                    seconds_since_network=now - seen,
-                    hold_seconds=LIVE_HOLD_SECONDS,
-                ):
-                    return
+                # A later poll must replace the stored book. Stopping
+                # after the hold left last_live_success frozen, and the
+                # dashboard then treated that frozen time as stale.
                 if now - live_post["last"] < LIVE_REWRITE_SECONDS:
                     return
             started = time.perf_counter()
@@ -663,16 +664,10 @@ def run_forever(book: CollectionBook | None = None) -> int:
     def publish_prematch(from_network: bool = True, heartbeat: bool = False) -> None:
         with publish_lock:
             matches = list(held["prematch"])
-            seen = held["prematch_at"]
             now = time.time()
             if not matches:
                 return
             if heartbeat or not from_network:
-                if not should_republish(
-                    seconds_since_network=now - seen,
-                    hold_seconds=PREMATCH_HOLD_SECONDS,
-                ):
-                    return
                 if now - prematch["last_post"] < PREMATCH_REWRITE_SECONDS:
                     return
             started = time.perf_counter()
@@ -1188,18 +1183,33 @@ def run_forever(book: CollectionBook | None = None) -> int:
                     "Live reloads every 60s and prematch every 120s. "
                     "Odds endpoints in each window are parsed as they arrive."
                 )
-                try:
-                    version_url = cdp_url().rstrip("/") + "/json/version"
-                    with urllib.request.urlopen(version_url, timeout=2) as response:
-                        version = json.loads(response.read().decode("utf-8"))
-                    frame_feed = CdpFrameFeed()
-                    frame_feed.connect(str(version.get("webSocketDebuggerUrl") or ""))
-                    _log("Listening on the browser socket for sportsbook frames.")
-                except Exception as exc:
-                    frame_feed = None
-                    _log(f"browser frame socket was not opened ({type(exc).__name__}).")
+                frame_socket = {"url": "", "next": 0.0}
+
+                def _open_frame_feed() -> None:
+                    nonlocal frame_feed
+                    if frame_feed is not None and frame_feed.alive:
+                        return
+                    now_open = time.time()
+                    if now_open < frame_socket["next"]:
+                        return
+                    frame_socket["next"] = now_open + 5
+                    try:
+                        if not frame_socket["url"]:
+                            version_url = cdp_url().rstrip("/") + "/json/version"
+                            with urllib.request.urlopen(version_url, timeout=2) as response:
+                                version = json.loads(response.read().decode("utf-8"))
+                            frame_socket["url"] = str(version.get("webSocketDebuggerUrl") or "")
+                        if frame_feed is not None:
+                            frame_feed.close()
+                        frame_feed = CdpFrameFeed()
+                        frame_feed.connect(frame_socket["url"])
+                        _log("Listening on the browser socket for sportsbook frames.")
+                    except Exception as exc:
+                        frame_feed = None
+                        _log(f"browser frame socket was not opened ({type(exc).__name__}).")
 
                 def _pump_frames() -> None:
+                    _open_frame_feed()
                     if frame_feed is None or not frame_feed.alive:
                         return
                     try:
