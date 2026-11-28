@@ -62,7 +62,7 @@ def test_accepts_fresh_kolay90_rows_and_drops_secrets(snapshot_file):
     assert "cookie" not in json.dumps(stored)
     assert stored["matches"][0]["bookmaker"] == "kolay90"
     assert stored["matches"][0]["feed_type"] == "prematch"
-    assert oct(snapshot_file.stat().st_mode & 0o777) == "0o600"
+    assert oct(snapshot_file.stat().st_mode & 0o777) == "0o644"
 
 
 def test_rejects_a_wrong_token(snapshot_file):
@@ -203,6 +203,46 @@ def test_prematch_tick_reads_the_remote_snapshot_without_a_local_worker(
     assert status["collectors"]["betkanyon_prematch"]["rawStatus"] == "stopped"
     assert status["collectors"]["orbit"]["rawStatus"] == "stopped"
     assert status["collectors"]["betkanyon"]["rawStatus"] == "stopped"
+
+
+def test_fresh_pc_snapshot_overrides_a_degraded_vps_worker(
+    snapshot_file, monkeypatch, tmp_path
+):
+    import collector
+
+    accept_remote_snapshot(
+        {"auth_phase": "AUTHENTICATED", "matches": [match_to_payload(_match())]},
+        "local-test-token",
+        NOW,
+    )
+
+    class _Worker:
+        def __init__(self):
+            self._thread = object()
+
+        def get_status(self):
+            return {
+                "status": "degraded",
+                "error": "cdp_attach_failed",
+                "last_update_at": None,
+                "consecutive_failures": 6,
+                "consecutive_successes": 0,
+                "reconnect_count": 3,
+            }
+
+    monkeypatch.setattr(collector, "_kolay90_prematch_worker", _Worker())
+    monkeypatch.setattr(collector, "_betkanyon_prematch_worker", None)
+    monkeypatch.setattr(collector, "_orbit_prematch_worker", None)
+    monkeypatch.setattr(collector, "_onwin_prematch_worker", None)
+    monkeypatch.setattr(collector, "_kolay90_live_worker", None)
+    status_file = tmp_path / "status.json"
+    monkeypatch.setattr(collector, "STATUS_FILE", status_file)
+    stopped = {"status": "stopped", "error": None}
+    collector._write_status(stopped, stopped, stopped, None, None, None, 0, 0, NOW)
+    status = json.loads(status_file.read_text(encoding="utf-8"))
+    kolay = status["collectors"]["kolay90_prematch"]
+    assert kolay["collectorStatus"] == "RUNNING"
+    assert kolay["rawStatus"] == "running"
 
 
 def test_chrome_debug_address_stays_on_localhost():

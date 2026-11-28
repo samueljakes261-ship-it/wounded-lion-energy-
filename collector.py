@@ -2302,10 +2302,15 @@ def _write_status(
 
     remote_age = remote_collection_age(now_dt)
     if remote_age is not None:
+        # The VPS Chrome worker is often in error or degraded because the
+        # logged-in window is on the PC. A snapshot the VPS just accepted
+        # is the collector the dashboard should show.
         k90_pm_status = dict(k90_pm_status)
         k90_pm_status["status"] = "running"
         k90_pm_status["error"] = None
         k90_pm_status["consecutive_failures"] = 0
+        k90_pm_status["consecutive_successes"] = 2
+        k90_pm_status["reconnect_count"] = 0
         k90_pm_status["last_update_at"] = now - remote_age
         k90_pm_age = remote_age
 

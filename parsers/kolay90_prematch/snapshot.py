@@ -131,9 +131,12 @@ def _write(payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.chmod(temporary, 0o600)
+    # The API process writes this file and the engine process reads it.
+    # 0600 hides a fresh snapshot from the engine when those are different
+    # users, so the dashboard stays on the failed VPS Chrome worker.
+    os.chmod(temporary, 0o644)
     temporary.replace(path)
-    os.chmod(path, 0o600)
+    os.chmod(path, 0o644)
 
 
 def _authorized(header: str) -> bool:
@@ -213,15 +216,23 @@ def remote_is_fresh(now: datetime | None = None) -> bool:
 
 
 def remote_collection_age(now: datetime | None = None) -> float | None:
-    """Seconds since the stored odds were collected, when that snapshot is fresh."""
+    """Seconds since the VPS accepted the snapshot, while that book is fresh."""
     payload = _read()
     if not payload or payload.get("auth_phase") != "AUTHENTICATED":
         return None
     current_time = now or datetime.now(timezone.utc)
+    # received_at is the VPS clock at accept time. collected_at is the PC
+    # clock on the rows, which can sit slightly ahead and miss this window.
+    received = _parse_time(payload.get("received_at"))
     collected = _parse_time(payload.get("collected_at"))
-    if collected is None:
+    stamp = received or collected
+    if stamp is None:
         return None
-    age = (current_time - collected).total_seconds()
+    age = (current_time - stamp).total_seconds()
     if age < -30 or age > PREMATCH_MAX_ODDS_AGE_SECONDS:
         return None
-    return age
+    if collected is not None:
+        row_age = (current_time - collected).total_seconds()
+        if row_age > PREMATCH_MAX_ODDS_AGE_SECONDS:
+            return None
+    return max(age, 0.0)
