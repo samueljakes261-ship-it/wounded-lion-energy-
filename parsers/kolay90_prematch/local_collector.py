@@ -6,11 +6,13 @@ this machine. The VPS receives MatchOdds fields only.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from dotenv import load_dotenv
@@ -30,6 +32,8 @@ from parsers.kolay90_prematch.vnc_session import (
 ROOT = Path(__file__).resolve().parents[2]
 AUTH_WAIT_SECONDS = 60.0
 PID_NAME = "kolay90_local_collector.pid"
+API_HOST = "api.lintonbeautynrb.org"
+DEFAULT_INGEST_URL = f"https://{API_HOST}/kolay90/prematch"
 
 
 def _log(message: str) -> None:
@@ -107,12 +111,41 @@ def ensure_local_chrome() -> None:
     raise SystemExit("Chrome did not open its local debugging port.")
 
 
+def _host_is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def ingest_url() -> str:
+    """Where the PC posts odds.
+
+    https:// to the VPS IP fails the TLS check: the certificate is issued
+    to api.lintonbeautynrb.org, so requests raises SSLError before the
+    body is sent. An IP in KOLAY90_INGEST_URL is posted to that name
+    instead, on the same path.
+    """
+    raw = (os.environ.get("KOLAY90_INGEST_URL") or DEFAULT_INGEST_URL).strip()
+    parts = urlsplit(raw)
+    host = parts.hostname or ""
+    if not _host_is_ip(host):
+        return raw
+    path = parts.path or "/kolay90/prematch"
+    _log(
+        "Ingest URL is an IP address. Its certificate belongs to "
+        f"{API_HOST}, so the post goes there."
+    )
+    return urlunsplit(("https", API_HOST, path, "", ""))
+
+
 def transmit(matches) -> bool:
     """POST the current odds. Returns True only when the VPS accepts them."""
-    url = (os.environ.get("KOLAY90_INGEST_URL") or "").strip()
+    url = ingest_url()
     token = (os.environ.get("KOLAY90_INGEST_TOKEN") or "").strip()
     if not url or not token:
-        _log("KOLAY90_INGEST_URL and KOLAY90_INGEST_TOKEN are required")
+        _log("KOLAY90_INGEST_TOKEN is required")
         return False
     body = {
         "auth_phase": "AUTHENTICATED",

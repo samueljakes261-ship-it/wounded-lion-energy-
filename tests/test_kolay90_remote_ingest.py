@@ -248,3 +248,29 @@ def test_transmit_retries_and_does_not_treat_a_failure_as_success(monkeypatch):
 
     monkeypatch.setattr(local_collector.requests, "post", reject)
     assert local_collector.transmit([_match()]) is False
+
+
+def test_ip_ingest_url_posts_to_the_named_certificate(monkeypatch):
+    from parsers.kolay90_prematch import local_collector
+
+    seen = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"accepted": True, "count": 1, "collected_at": "stamp"}
+
+    def post(url, json, headers, timeout):
+        seen.append(url)
+        return Response()
+
+    monkeypatch.setenv(
+        "KOLAY90_INGEST_URL",
+        "https://135.125.151.59/kolay90/prematch",
+    )
+    monkeypatch.setenv("KOLAY90_INGEST_TOKEN", "local-test-token")
+    monkeypatch.setattr(local_collector.requests, "post", post)
+    monkeypatch.setattr(local_collector.time, "sleep", lambda _seconds: None)
+    assert local_collector.transmit([_match()]) is True
+    assert seen == ["https://api.lintonbeautynrb.org/kolay90/prematch"]

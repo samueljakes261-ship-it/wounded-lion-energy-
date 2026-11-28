@@ -113,7 +113,7 @@ Put the same secret in the PC `.env` and the VPS `.env`:
 
 ```
 KOLAY90_INGEST_TOKEN=
-KOLAY90_INGEST_URL=https://YOUR_VPS/kolay90/prematch
+KOLAY90_INGEST_URL=https://api.lintonbeautynrb.org/kolay90/prematch
 ```
 
 On Windows, from the repo root:
