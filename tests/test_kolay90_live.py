@@ -49,6 +49,33 @@ def _raw(payload, status=200, **extra):
     return body
 
 
+def test_local_feed_posts_the_in_play_row_from_the_same_tab(monkeypatch):
+    from parsers.kolay90_prematch.feed import Kolay90PrematchFeed
+
+    feed = Kolay90PrematchFeed()
+    feed._page = object()
+    monkeypatch.setattr(feed, "attach", lambda: {"ok": True})
+    monkeypatch.setattr(feed, "_page_closed", lambda: False)
+    monkeypatch.setattr(
+        "parsers.kolay90_prematch.feed._looks_like_challenge",
+        lambda _page: False,
+    )
+
+    def getmaclar(_page):
+        return _raw({"maclar": [LIVE, PREMATCH], "ligler": {}})
+
+    def upcoming(_page, _url, timeout_ms=4000):
+        return _raw({"data": []})
+
+    monkeypatch.setattr("parsers.kolay90_prematch.feed.fetch_getmaclar", getmaclar)
+    monkeypatch.setattr("parsers.kolay90_prematch.fetch.fetch_url", upcoming)
+    result = feed.poll_live()
+    assert result["authenticated"] is True
+    assert [match.home_team for match in result["matches"]] == ["Bocholt"]
+    assert result["matches"][0].feed_type == "live"
+    assert feed.last_good() == []
+
+
 def test_polling_interval_is_five_seconds():
     assert POLL_INTERVAL_SECONDS == 5.0
 

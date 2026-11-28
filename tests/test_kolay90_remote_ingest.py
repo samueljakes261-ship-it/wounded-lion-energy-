@@ -43,6 +43,10 @@ def _match(collected_at=None, bookmaker="kolay90"):
 def snapshot_file(tmp_path, monkeypatch):
     path = tmp_path / "kolay90_remote_snapshot.json"
     monkeypatch.setenv("KOLAY90_REMOTE_SNAPSHOT", str(path))
+    monkeypatch.setenv(
+        "KOLAY90_LIVE_REMOTE_SNAPSHOT",
+        str(tmp_path / "kolay90_live_remote_snapshot.json"),
+    )
     monkeypatch.setenv("KOLAY90_INGEST_TOKEN", "local-test-token")
     return path
 
@@ -245,6 +249,94 @@ def test_fresh_pc_snapshot_overrides_a_degraded_vps_worker(
     assert kolay["rawStatus"] == "running"
 
 
+def test_live_post_marks_the_degraded_live_card_running(snapshot_file, monkeypatch, tmp_path):
+    import collector
+    from parsers.kolay90_prematch.live_snapshot import (
+        accept_remote_snapshot as accept_live,
+        live_feed,
+        match_to_payload as live_payload,
+    )
+
+    row = live_payload(_match())
+    row["cookie"] = "session-secret"
+    row["collected_at"] = "2020-01-01T00:00:00+00:00"
+    accepted = accept_live(
+        {"auth_phase": "AUTHENTICATED", "password": "do-not-store", "matches": [row]},
+        "Bearer local-test-token",
+        NOW,
+    )
+    assert accepted["accepted"] is True
+    assert accepted["count"] == 1
+    stored = json.loads(
+        (tmp_path / "kolay90_live_remote_snapshot.json").read_text(encoding="utf-8")
+    )
+    assert "cookie" not in json.dumps(stored)
+    assert "password" not in stored
+    assert stored["matches"][0]["feed_type"] == "live"
+    feed = live_feed(NOW)
+    assert feed is not None
+    assert feed["matches"][0].home_team == "Home"
+    assert feed["matches"][0].feed_type == "live"
+
+    empty = accept_live(
+        {"auth_phase": "AUTHENTICATED", "matches": []},
+        "local-test-token",
+        NOW + timedelta(seconds=1),
+    )
+    assert empty["accepted"] is True
+    assert empty["count"] == 0
+    assert live_feed(NOW + timedelta(seconds=1))["matches"] == []
+    assert live_feed(NOW + timedelta(seconds=40)) is None
+
+    class _Worker:
+        def __init__(self):
+            self._thread = object()
+
+        def get_status(self):
+            return {
+                "status": "degraded",
+                "error": "cdp_attach_failed",
+                "last_update_at": None,
+                "consecutive_failures": 6,
+                "consecutive_successes": 0,
+                "reconnect_count": 3,
+            }
+
+        def get_matches(self):
+            return []
+
+    monkeypatch.setattr(collector, "_kolay90_live_worker", _Worker())
+    monkeypatch.setattr(collector, "_kolay90_prematch_worker", None)
+    monkeypatch.setattr(collector, "_betkanyon_prematch_worker", None)
+    monkeypatch.setattr(collector, "_orbit_prematch_worker", None)
+    monkeypatch.setattr(collector, "_onwin_prematch_worker", None)
+    status_file = tmp_path / "status.json"
+    monkeypatch.setattr(collector, "STATUS_FILE", status_file)
+    stopped = {"status": "stopped", "error": None}
+    collector._write_status(stopped, stopped, stopped, None, None, None, 0, 0, NOW + timedelta(seconds=1))
+    status = json.loads(status_file.read_text(encoding="utf-8"))
+    live = status["collectors"]["kolay90"]
+    assert live["collectorStatus"] == "RUNNING"
+    assert live["rawStatus"] == "running"
+    assert live["recordsCollected"] == 0
+
+
+def test_live_ingest_rejects_a_prematch_row(snapshot_file):
+    from parsers.kolay90_prematch.live_snapshot import (
+        IngestRejected as LiveRejected,
+        accept_remote_snapshot as accept_live,
+    )
+
+    row = match_to_payload(_match())
+    with pytest.raises(LiveRejected) as caught:
+        accept_live(
+            {"auth_phase": "AUTHENTICATED", "matches": [row]},
+            "local-test-token",
+            NOW,
+        )
+    assert caught.value.status_code == 400
+
+
 def test_chrome_debug_address_stays_on_localhost():
     argv = chrome_argv(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
     assert "--remote-debugging-address=127.0.0.1" in argv
@@ -314,3 +406,6 @@ def test_ip_ingest_url_posts_to_the_named_certificate(monkeypatch):
     monkeypatch.setattr(local_collector.time, "sleep", lambda _seconds: None)
     assert local_collector.transmit([_match()]) is True
     assert seen == ["https://api.lintonbeautynrb.org/kolay90/prematch"]
+    assert local_collector.live_ingest_url() == (
+        "https://api.lintonbeautynrb.org/kolay90/live"
+    )

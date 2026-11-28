@@ -25,6 +25,29 @@ from parsers.kolay90_prematch.session_state import (
     is_auth_required_state,
 )
 
+def _safe_fetch(call) -> dict:
+    try:
+        raw = call()
+    except Exception as exc:
+        return {
+            "error": type(exc).__name__,
+            "status": None,
+            "json": False,
+            "payload": None,
+            "unauthenticated": False,
+            "cloudflare": False,
+        }
+    return raw if isinstance(raw, dict) else {"json": False, "status": None}
+
+
+def _board_authenticated(raw: dict) -> bool:
+    if raw.get("error") or raw.get("unauthenticated") or raw.get("cloudflare"):
+        return False
+    if raw.get("status") in (401, 403):
+        return False
+    return bool(raw.get("json"))
+
+
 AUTH_FAILURES = {
     "login_expired",
     "cloudflare_challenge",
@@ -142,6 +165,58 @@ class Kolay90PrematchFeed:
             return self._keep_last_good(failure_for_state(state), session_state=state)
         raw = fetch_getmaclar(self._page)
         return self._apply_fetch(raw, session_state=state)
+
+    def poll_live(self) -> dict:
+        """Live 1X2 from the same logged-in tab. Does not touch prematch rows."""
+        attached = self.attach()
+        if not attached.get("ok") or self._page is None or self._page_closed():
+            return {
+                "ok": False,
+                "authenticated": False,
+                "matches": [],
+                "failure": attached.get("failure") or "cdp_attach_failed",
+            }
+        if _looks_like_challenge(self._page):
+            return {
+                "ok": False,
+                "authenticated": False,
+                "matches": [],
+                "failure": "cloudflare_challenge",
+            }
+        from parsers.kolay90_prematch.fetch import LIVE_UPCOMING_ENDPOINT, fetch_url
+        from parsers.kolay90_prematch.live import (
+            LIVE_UPCOMING,
+            merge_matches,
+            parse_endpoint_payload,
+        )
+        from parsers.kolay90_prematch.parser import parse_live_payload
+
+        collected = datetime.now(timezone.utc)
+        mac = _safe_fetch(lambda: fetch_getmaclar(self._page))
+        upcoming = _safe_fetch(
+            lambda: fetch_url(self._page, LIVE_UPCOMING_ENDPOINT, timeout_ms=4000)
+        )
+        authenticated = _board_authenticated(mac) or _board_authenticated(upcoming)
+        parsed = []
+        if mac.get("json") and not mac.get("unauthenticated"):
+            parsed.extend(parse_live_payload(mac.get("payload"), collected))
+        if upcoming.get("json") and not upcoming.get("unauthenticated"):
+            parsed.extend(
+                parse_endpoint_payload(LIVE_UPCOMING, upcoming.get("payload"), collected)
+            )
+        matches = merge_matches(to_match_odds(parsed))
+        print(
+            f"[KOLAY90 LIVE] getMaclar status={mac.get('status')} "
+            f"upcoming={upcoming.get('status')} "
+            f"authenticated={str(authenticated).lower()} odds={len(matches)}",
+            flush=True,
+        )
+        return {
+            "ok": authenticated,
+            "authenticated": authenticated,
+            "matches": matches,
+            "failure": None if authenticated else "login_expired",
+        }
 
     def _apply_fetch(self, raw: dict, session_state: str | None = None) -> dict:
         status = raw.get("status")

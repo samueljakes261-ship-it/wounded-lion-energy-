@@ -47,6 +47,21 @@ def root():
     }
 
 
+@app.post("/kolay90/live")
+def ingest_kolay90_live(body: dict, authorization: str = Header(default="")):
+    """Accept Kolay90 live odds from the same Windows Chrome as prematch.
+
+    An authenticated empty board is stored too, so the live card follows
+    the PC session instead of the VPS Chrome worker.
+    """
+    from parsers.kolay90_prematch.live_snapshot import IngestRejected, accept_remote_snapshot
+
+    try:
+        return accept_remote_snapshot(body, authorization)
+    except IngestRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+
+
 @app.post("/kolay90/prematch")
 def ingest_kolay90_prematch(body: dict, authorization: str = Header(default="")):
     """Accept Kolay90 prematch odds from the operator's Windows PC.

@@ -1557,7 +1557,14 @@ async def collect_opportunities(bankroll=1000):
     if not orbit_stale:
         matches.extend(orbit_matches)
 
-    if _kolay90_live_worker is not None:
+    from parsers.kolay90_prematch.live_snapshot import live_feed as kolay_live_feed
+
+    remote_kolay_live = kolay_live_feed(now_dt)
+    if remote_kolay_live is not None:
+        # The logged-in window is on the PC. Its post replaces the VPS
+        # Chrome worker, including when that board currently has no rows.
+        matches.extend(remote_kolay_live["matches"])
+    elif _kolay90_live_worker is not None:
         kolay_status = _kolay90_live_worker.get_status()
         kolay_last = kolay_status.get("last_update_at")
         kolay_age = (now - kolay_last) if kolay_last else None
@@ -2289,6 +2296,26 @@ def _write_status(
     )
     kolay_live_last = kolay_live_status.get("last_update_at")
     kolay_live_age = (now - kolay_live_last) if kolay_live_last else None
+    kolay_live_alive = _worker_alive(
+        _kolay90_live_worker._thread if _kolay90_live_worker else None
+    )
+    from parsers.kolay90_prematch.live_snapshot import live_feed as kolay_live_feed
+
+    kolay_live_from_pc = kolay_live_feed(now_dt)
+    if kolay_live_from_pc is not None:
+        # Prematch already follows the PC snapshot. Live was still the
+        # VPS Chrome worker, which stays degraded because login is on
+        # the PC. A fresh live post is the collector this card shows.
+        kolay_live_status = dict(kolay_live_status)
+        kolay_live_status["status"] = "running"
+        kolay_live_status["error"] = None
+        kolay_live_status["consecutive_failures"] = 0
+        kolay_live_status["consecutive_successes"] = 2
+        kolay_live_status["reconnect_count"] = 0
+        kolay_live_status["last_update_at"] = now - kolay_live_from_pc["age"]
+        kolay_live_status["event_count"] = kolay_live_from_pc["event_count"]
+        kolay_live_age = kolay_live_from_pc["age"]
+        kolay_live_alive = True
     bk_pm_last = bk_pm_status.get("last_update_at")
     orbit_pm_last = orbit_pm_status.get("last_update_at")
     k90_pm_last = k90_pm_status.get("last_update_at")
@@ -2395,9 +2422,7 @@ def _write_status(
                 "Kolay90",
                 kolay_live_status.get("status"),
                 kolay_live_age,
-                _worker_alive(
-                    _kolay90_live_worker._thread if _kolay90_live_worker else None
-                ),
+                kolay_live_alive,
                 kolay_live_status,
                 now_dt,
             ),

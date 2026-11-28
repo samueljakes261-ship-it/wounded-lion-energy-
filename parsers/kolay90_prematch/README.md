@@ -116,6 +116,11 @@ KOLAY90_INGEST_TOKEN=
 KOLAY90_INGEST_URL=https://api.lintonbeautynrb.org/kolay90/prematch
 ```
 
+The same process also posts live 1X2 to `POST /kolay90/live` on that
+host, about every 8 seconds (`KOLAY90_LIVE_POLL_INTERVAL`). An
+authenticated board with no in-play rows is still posted, so the live
+card follows this Chrome session. Prematch stays on its own interval.
+
 On Windows, from the repo root:
 
 ```
@@ -126,8 +131,9 @@ The script checks the pid file, starts Chrome with
 `experiments\kolay90_direct\chrome_profile` only when port 9222 is
 closed, then polls on the existing prematch interval. Finish Cloudflare
 and login in that window. After `getMaclar` returns odds, they are
-posted to `POST /kolay90/prematch`. The VPS stores those rows and the
-existing prematch matcher reads them on its next tick. A failed post
+posted to `POST /kolay90/prematch`, and in-play rows from the same
+tab are posted to `POST /kolay90/live`. The VPS stores those rows and
+the matchers read them on the next tick. A failed post
 is retried and does not refresh the VPS timestamp. `SESSION_EXPIRED`
 waits for login in the same window and then continues. A second start
 prints that the collector is already running.

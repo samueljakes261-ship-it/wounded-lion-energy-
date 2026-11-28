@@ -119,20 +119,13 @@ def _host_is_ip(host: str) -> bool:
     return True
 
 
-def ingest_url() -> str:
-    """Where the PC posts odds.
-
-    https:// to the VPS IP fails the TLS check: the certificate is issued
-    to api.lintonbeautynrb.org, so requests raises SSLError before the
-    body is sent. An IP in KOLAY90_INGEST_URL is posted to that name
-    instead, on the same path.
-    """
-    raw = (os.environ.get("KOLAY90_INGEST_URL") or DEFAULT_INGEST_URL).strip()
-    parts = urlsplit(raw)
+def _public_url(raw: str, default_path: str) -> str:
+    """Post to the name on the certificate when the configured host is an IP."""
+    parts = urlsplit(raw.strip())
     host = parts.hostname or ""
     if not _host_is_ip(host):
-        return raw
-    path = parts.path or "/kolay90/prematch"
+        return raw.strip()
+    path = parts.path or default_path
     _log(
         "Ingest URL is an IP address. Its certificate belongs to "
         f"{API_HOST}, so the post goes there."
@@ -140,22 +133,47 @@ def ingest_url() -> str:
     return urlunsplit(("https", API_HOST, path, "", ""))
 
 
-def transmit(matches) -> bool:
+def ingest_url() -> str:
+    """Where the PC posts prematch odds.
+
+    https:// to the VPS IP fails the TLS check: the certificate is issued
+    to api.lintonbeautynrb.org, so requests raises SSLError before the
+    body is sent. An IP in KOLAY90_INGEST_URL is posted to that name
+    instead, on the same path.
+    """
+    raw = (os.environ.get("KOLAY90_INGEST_URL") or DEFAULT_INGEST_URL).strip()
+    return _public_url(raw, "/kolay90/prematch")
+
+
+def live_ingest_url() -> str:
+    """Live posts use the same host as prematch, on /kolay90/live."""
+    raw = (os.environ.get("KOLAY90_LIVE_INGEST_URL") or "").strip()
+    if raw:
+        return _public_url(raw, "/kolay90/live")
+    parts = urlsplit(ingest_url())
+    return urlunsplit((parts.scheme or "https", parts.netloc, "/kolay90/live", "", ""))
+
+
+def transmit(matches, url: str | None = None, allow_empty: bool = False, encode=None) -> bool:
     """POST the current odds. Returns True only when the VPS accepts them."""
-    url = ingest_url()
+    target = url or ingest_url()
     token = (os.environ.get("KOLAY90_INGEST_TOKEN") or "").strip()
-    if not url or not token:
+    if not target or not token:
         _log("KOLAY90_INGEST_TOKEN is required")
         return False
+    rows = list(matches or [])
+    if not rows and not allow_empty:
+        return False
+    encode = encode or match_to_payload
     body = {
         "auth_phase": "AUTHENTICATED",
-        "matches": [match_to_payload(match) for match in matches],
+        "matches": [encode(match) for match in rows],
     }
     headers = {"Authorization": f"Bearer {token}"}
     delay = 2.0
     for attempt in range(1, 4):
         try:
-            response = requests.post(url, json=body, headers=headers, timeout=20)
+            response = requests.post(target, json=body, headers=headers, timeout=20)
         except requests.RequestException as exc:
             _log(f"Kolay90 post failed ({type(exc).__name__}); retry {attempt}/3")
         else:
@@ -165,8 +183,9 @@ def transmit(matches) -> bool:
                 except ValueError:
                     payload = {}
                 if payload.get("accepted") is True:
+                    kind = "live " if "/kolay90/live" in target else ""
                     _log(
-                        f"VPS accepted {payload.get('count')} odds "
+                        f"VPS accepted {payload.get('count')} {kind}odds "
                         f"collected_at={payload.get('collected_at')}"
                     )
                     return True
@@ -178,6 +197,20 @@ def transmit(matches) -> bool:
     return False
 
 
+def _sleep_remaining(started: float, wait: float) -> None:
+    remaining = wait - (time.monotonic() - started)
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def _live_interval() -> float:
+    try:
+        value = float(os.getenv("KOLAY90_LIVE_POLL_INTERVAL", "8"))
+    except ValueError:
+        value = 8.0
+    return value if value > 0 else 8.0
+
+
 def main() -> int:
     load_dotenv(ROOT / ".env", override=True)
     load_dotenv(ROOT / ".env.local", override=True)
@@ -186,30 +219,53 @@ def main() -> int:
         return 0
     _claim_pid()
     poll_interval = float(os.getenv("KOLAY90_PREMATCH_POLL_INTERVAL", "90"))
+    live_interval = _live_interval()
     ensure_local_chrome()
     feed = Kolay90PrematchFeed()
+    from parsers.kolay90_prematch.live_snapshot import match_to_payload as live_payload
+
     _log("Waiting for you to finish Cloudflare and Kolay90 login in that Chrome window")
+    _log(f"Live odds post every {live_interval:.0f}s. Prematch stays on {poll_interval:.0f}s.")
+    next_prematch = 0.0
     while True:
         started = time.monotonic()
-        result = feed.poll()
-        if result.get("ok") and result.get("authenticated") and result.get("matches"):
-            if transmit(result["matches"]):
+        live = feed.poll_live()
+        if not live.get("authenticated"):
+            result = feed.poll()
+            if result.get("auth_required") or result.get("auth_state") == AUTH_REQUIRED:
                 _log(
-                    f"transmitted events={result.get('total_events')} "
-                    f"odds={result.get('one_x_two')}"
+                    "SESSION_EXPIRED. Finish login in the open Chrome window. "
+                    "Collection is paused."
                 )
             else:
-                _log("Collection stayed local. Timestamps were not marked transmitted.")
-            wait = poll_interval
-        elif result.get("auth_required") or result.get("auth_state") == AUTH_REQUIRED:
-            _log("SESSION_EXPIRED. Finish login in the open Chrome window. Collection is paused.")
-            wait = AUTH_WAIT_SECONDS
+                _log(
+                    "No authenticated odds this cycle "
+                    f"({result.get('failure') or live.get('failure') or 'empty'})"
+                )
+            _sleep_remaining(started, AUTH_WAIT_SECONDS)
+            continue
+        live_matches = live.get("matches") or []
+        if transmit(
+            live_matches,
+            url=live_ingest_url(),
+            allow_empty=True,
+            encode=live_payload,
+        ):
+            _log(f"live transmitted odds={len(live_matches)}")
         else:
-            _log(f"No authenticated odds this cycle ({result.get('failure') or 'empty'})")
-            wait = AUTH_WAIT_SECONDS
-        remaining = wait - (time.monotonic() - started)
-        if remaining > 0:
-            time.sleep(remaining)
+            _log("Live post was not accepted.")
+        if time.monotonic() >= next_prematch:
+            result = feed.poll()
+            if result.get("ok") and result.get("authenticated") and result.get("matches"):
+                if transmit(result["matches"]):
+                    _log(
+                        f"transmitted events={result.get('total_events')} "
+                        f"odds={result.get('one_x_two')}"
+                    )
+                else:
+                    _log("Collection stayed local. Timestamps were not marked transmitted.")
+            next_prematch = time.monotonic() + poll_interval
+        _sleep_remaining(started, live_interval)
 
 
 if __name__ == "__main__":
