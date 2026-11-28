@@ -1117,11 +1117,24 @@ def _filter_stale_matches(matches, now_dt: datetime):
 
     fresh = []
     stale_count = 0
+    kolay_live_limit = MAX_ODDS_AGE_SECONDS
+    try:
+        from parsers.kolay90_prematch.live_snapshot import max_age_seconds as kolay_live_max_age
+
+        kolay_live_limit = kolay_live_max_age()
+    except Exception:
+        pass
 
     for match in matches:
         age = _match_age_seconds(match, now_dt)
+        limit = MAX_ODDS_AGE_SECONDS
+        if (
+            str(getattr(match, "bookmaker", "") or "").lower() == "kolay90"
+            and getattr(match, "feed_type", "") == "live"
+        ):
+            limit = kolay_live_limit
 
-        if age is not None and age > MAX_ODDS_AGE_SECONDS:
+        if age is not None and age > limit:
             stale_count += 1
             continue
 
@@ -1559,7 +1572,11 @@ async def collect_opportunities(bankroll=1000):
 
     from parsers.kolay90_prematch.live_snapshot import live_feed as kolay_live_feed
 
-    remote_kolay_live = kolay_live_feed(now_dt)
+    try:
+        remote_kolay_live = kolay_live_feed(now_dt)
+    except Exception as exc:
+        print(f"[KOLAY90 LIVE] snapshot was not readable ({type(exc).__name__})")
+        remote_kolay_live = None
     if remote_kolay_live is not None:
         # The logged-in window is on the PC. Its post replaces the VPS
         # Chrome worker, including when that board currently has no rows.
@@ -2299,9 +2316,16 @@ def _write_status(
     kolay_live_alive = _worker_alive(
         _kolay90_live_worker._thread if _kolay90_live_worker else None
     )
-    from parsers.kolay90_prematch.live_snapshot import live_feed as kolay_live_feed
+    from parsers.kolay90_prematch.live_snapshot import (
+        dashboard_receipt as kolay_live_receipt,
+        max_age_seconds as kolay_live_max_age,
+    )
 
-    kolay_live_from_pc = kolay_live_feed(now_dt)
+    try:
+        kolay_live_from_pc = kolay_live_receipt(now_dt)
+    except Exception:
+        kolay_live_from_pc = None
+    kolay_live_limit = kolay_live_max_age()
     if kolay_live_from_pc is not None:
         # Prematch already follows the PC snapshot. Live was still the
         # VPS Chrome worker, which stays degraded because login is on
@@ -2313,7 +2337,7 @@ def _write_status(
         kolay_live_status["consecutive_successes"] = 2
         kolay_live_status["reconnect_count"] = 0
         kolay_live_status["last_update_at"] = now - kolay_live_from_pc["age"]
-        kolay_live_status["event_count"] = kolay_live_from_pc["event_count"]
+        kolay_live_status["event_count"] = kolay_live_from_pc["count"]
         kolay_live_age = kolay_live_from_pc["age"]
         kolay_live_alive = True
     bk_pm_last = bk_pm_status.get("last_update_at")
@@ -2425,6 +2449,7 @@ def _write_status(
                 kolay_live_alive,
                 kolay_live_status,
                 now_dt,
+                max_age=kolay_live_limit,
             ),
             "betkanyon_prematch": _collector_snapshot(
                 "BetKanyon Prematch",
@@ -2547,6 +2572,61 @@ def get_cached_betfair_opportunities(live: bool | None = None):
     return [item for item in items if isinstance(item, dict)]
 
 
+def _kolay90_receipt_card(name: str, receipt: dict, now_dt: datetime) -> dict:
+    """Dashboard row for a Kolay90 post the VPS has already accepted."""
+    age = float(receipt["age"])
+    stamp = now_dt.timestamp() - age
+    count = int(receipt.get("count") or 0)
+    return {
+        "name": name,
+        "collectorStatus": CollectorStatus.RUNNING.value,
+        "rawStatus": "running",
+        "workerAlive": True,
+        "error": None,
+        "lastError": None,
+        "lastErrorType": None,
+        "lastSuccessfulCollection": _iso(stamp),
+        "lastCollectionAttempt": _iso(stamp),
+        "lastAttempt": _iso(stamp),
+        "lastSuccess": _iso(stamp),
+        "ageSeconds": round(age, 1),
+        "dataAge": round(age, 1),
+        "eventsCollected": count,
+        "recordsCollected": count,
+        "metrics": {
+            "consecutiveFailures": 0,
+            "consecutiveSuccesses": 2,
+            "reconnectCount": 0,
+        },
+    }
+
+
+def _overlay_kolay90_receipts(payload: dict) -> dict:
+    """The API accepted these posts. Do not leave the VPS Chrome worker's degraded badge on top of them."""
+    if not isinstance(payload, dict):
+        return payload
+    now_dt = datetime.now(timezone.utc)
+    try:
+        from parsers.kolay90_prematch.live_snapshot import dashboard_receipt as live_receipt
+        from parsers.kolay90_prematch.snapshot import dashboard_receipt as prematch_receipt
+
+        live = live_receipt(now_dt)
+        prematch = prematch_receipt(now_dt)
+    except Exception:
+        return payload
+    collectors = payload.get("collectors")
+    if not isinstance(collectors, dict):
+        collectors = {}
+        payload["collectors"] = collectors
+    if live is not None:
+        collectors["kolay90"] = _kolay90_receipt_card("Kolay90", live, now_dt)
+    if prematch is not None:
+        collectors["kolay90_prematch"] = _kolay90_receipt_card(
+            "Kolay90 Prematch", prematch, now_dt
+        )
+    return payload
+
+
 def get_collector_status():
     """
     Read-only, cross-process view of collector/engine health for
@@ -2560,7 +2640,7 @@ def get_collector_status():
     """
 
     if not STATUS_FILE.exists():
-        return {
+        missing = {
             "generatedAt": None,
             "matchedEvents": 0,
             "opportunityCount": 0,
@@ -2588,6 +2668,7 @@ def get_collector_status():
                 )
             },
         }
+        return _overlay_kolay90_receipts(missing)
 
     payload = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
     scheduled = bool(payload.get("scheduledRestart") or scheduled_restart_active())
@@ -2602,7 +2683,7 @@ def get_collector_status():
                 )
                 collectors[key] = updated
         payload["collectors"] = collectors
-    return payload
+    return _overlay_kolay90_receipts(payload)
 
 
 

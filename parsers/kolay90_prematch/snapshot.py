@@ -215,24 +215,32 @@ def remote_is_fresh(now: datetime | None = None) -> bool:
     return load_fresh_matches(now) is not None
 
 
-def remote_collection_age(now: datetime | None = None) -> float | None:
-    """Seconds since the VPS accepted the snapshot, while that book is fresh."""
+def dashboard_receipt(now: datetime | None = None) -> dict | None:
+    """Age of the VPS accept, for the dashboard. The PC clock is not used.
+
+    A post the API just accepted must keep this card running. The VPS
+    Chrome worker's own failures are a different collector.
+    """
     payload = _read()
     if not payload or payload.get("auth_phase") != "AUTHENTICATED":
         return None
     current_time = now or datetime.now(timezone.utc)
-    # received_at is the VPS clock at accept time. collected_at is the PC
-    # clock on the rows, which can sit slightly ahead and miss this window.
-    received = _parse_time(payload.get("received_at"))
-    collected = _parse_time(payload.get("collected_at"))
-    stamp = received or collected
+    stamp = _parse_time(payload.get("received_at")) or _parse_time(payload.get("collected_at"))
     if stamp is None:
         return None
     age = (current_time - stamp).total_seconds()
     if age < -30 or age > PREMATCH_MAX_ODDS_AGE_SECONDS:
         return None
-    if collected is not None:
-        row_age = (current_time - collected).total_seconds()
-        if row_age > PREMATCH_MAX_ODDS_AGE_SECONDS:
-            return None
-    return max(age, 0.0)
+    try:
+        count = int(payload.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return {"age": max(age, 0.0), "count": count}
+
+
+def remote_collection_age(now: datetime | None = None) -> float | None:
+    """Seconds since the VPS accepted the snapshot, while that book is fresh."""
+    receipt = dashboard_receipt(now)
+    if receipt is None:
+        return None
+    return receipt["age"]

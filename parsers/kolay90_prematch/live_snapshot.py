@@ -26,10 +26,17 @@ class IngestRejected(Exception):
 
 
 def max_age_seconds() -> float:
+    """How long an accepted live post stays on the dashboard.
+
+    The PC polls through a logged-in Chrome tab, not every few seconds
+    like the other live workers. The global 30s odds bar was marking
+    this card degraded between successful posts.
+    """
     try:
-        return float(os.getenv("MAX_ODDS_AGE_SECONDS", "30"))
+        value = float(os.getenv("KOLAY90_LIVE_MAX_AGE_SECONDS", "90"))
     except ValueError:
-        return 30.0
+        value = 90.0
+    return value if value > 0 else 90.0
 
 
 def snapshot_path() -> Path:
@@ -199,8 +206,8 @@ def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
     return [match_from_payload(row, current_time) for row in rows]
 
 
-def remote_collection_age(now: datetime | None = None) -> float | None:
-    """Seconds since the VPS accepted a live post, including an empty board."""
+def dashboard_receipt(now: datetime | None = None) -> dict | None:
+    """Age of the VPS accept. An empty authenticated board still counts."""
     payload = _read()
     if not payload or payload.get("auth_phase") != "AUTHENTICATED":
         return None
@@ -211,7 +218,19 @@ def remote_collection_age(now: datetime | None = None) -> float | None:
     age = (current_time - stamp).total_seconds()
     if age < -30 or age > max_age_seconds():
         return None
-    return max(age, 0.0)
+    try:
+        count = int(payload.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return {"age": max(age, 0.0), "count": count}
+
+
+def remote_collection_age(now: datetime | None = None) -> float | None:
+    """Seconds since the VPS accepted a live post, including an empty board."""
+    receipt = dashboard_receipt(now)
+    if receipt is None:
+        return None
+    return receipt["age"]
 
 
 def live_feed(now: datetime | None = None) -> dict | None:

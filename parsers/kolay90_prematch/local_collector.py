@@ -255,15 +255,14 @@ def main() -> int:
         else:
             _log("Live post was not accepted.")
         if time.monotonic() >= next_prematch:
-            result = feed.poll()
-            if result.get("ok") and result.get("authenticated") and result.get("matches"):
-                if transmit(result["matches"]):
-                    _log(
-                        f"transmitted events={result.get('total_events')} "
-                        f"odds={result.get('one_x_two')}"
-                    )
-                else:
-                    _log("Collection stayed local. Timestamps were not marked transmitted.")
+            prematch_matches = live.get("prematch_matches") or []
+            if prematch_matches and transmit(prematch_matches):
+                _log(
+                    f"transmitted events={len(prematch_matches)} "
+                    f"odds={len(prematch_matches)}"
+                )
+            elif prematch_matches:
+                _log("Collection stayed local. Timestamps were not marked transmitted.")
             next_prematch = time.monotonic() + poll_interval
         _sleep_remaining(started, live_interval)
 

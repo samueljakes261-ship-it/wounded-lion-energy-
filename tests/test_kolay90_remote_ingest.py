@@ -286,7 +286,8 @@ def test_live_post_marks_the_degraded_live_card_running(snapshot_file, monkeypat
     assert empty["accepted"] is True
     assert empty["count"] == 0
     assert live_feed(NOW + timedelta(seconds=1))["matches"] == []
-    assert live_feed(NOW + timedelta(seconds=40)) is None
+    assert live_feed(NOW + timedelta(seconds=40))["matches"] == []
+    assert live_feed(NOW + timedelta(seconds=120)) is None
 
     class _Worker:
         def __init__(self):
@@ -319,6 +320,66 @@ def test_live_post_marks_the_degraded_live_card_running(snapshot_file, monkeypat
     assert live["collectorStatus"] == "RUNNING"
     assert live["rawStatus"] == "running"
     assert live["recordsCollected"] == 0
+
+
+def test_dashboard_uses_accepted_posts_when_the_engine_file_says_degraded(
+    snapshot_file, monkeypatch, tmp_path
+):
+    import collector
+
+    from parsers.kolay90_prematch.live_snapshot import (
+        accept_remote_snapshot as accept_live,
+        match_to_payload as live_payload,
+    )
+
+    current = datetime.now(timezone.utc)
+    accept_remote_snapshot(
+        {
+            "auth_phase": "AUTHENTICATED",
+            "matches": [match_to_payload(_match(collected_at=current))],
+        },
+        "local-test-token",
+        current,
+    )
+    accept_live(
+        {
+            "auth_phase": "AUTHENTICATED",
+            "matches": [live_payload(_match(collected_at=current))],
+        },
+        "local-test-token",
+        current,
+    )
+    degraded = {
+        "name": "Kolay90",
+        "collectorStatus": "DEGRADED",
+        "rawStatus": "degraded",
+        "error": "cdp_attach_failed",
+        "lastSuccessfulCollection": None,
+        "lastCollectionAttempt": None,
+        "ageSeconds": None,
+        "eventsCollected": 0,
+    }
+    status_file = tmp_path / "cached_status.json"
+    status_file.write_text(
+        json.dumps(
+            {
+                "generatedAt": current.isoformat(),
+                "matchedEvents": 0,
+                "opportunityCount": 0,
+                "collectors": {
+                    "kolay90": dict(degraded),
+                    "kolay90_prematch": dict(degraded, name="Kolay90 Prematch"),
+                    "orbit": dict(degraded, name="Orbit", collectorStatus="RUNNING"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(collector, "STATUS_FILE", status_file)
+    status = collector.get_collector_status()
+    assert status["collectors"]["kolay90"]["collectorStatus"] == "RUNNING"
+    assert status["collectors"]["kolay90_prematch"]["collectorStatus"] == "RUNNING"
+    assert status["collectors"]["orbit"]["collectorStatus"] == "RUNNING"
 
 
 def test_live_ingest_rejects_a_prematch_row(snapshot_file):

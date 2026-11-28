@@ -73,6 +73,8 @@ def test_local_feed_posts_the_in_play_row_from_the_same_tab(monkeypatch):
     assert result["authenticated"] is True
     assert [match.home_team for match in result["matches"]] == ["Bocholt"]
     assert result["matches"][0].feed_type == "live"
+    assert [match.home_team for match in result["prematch_matches"]] == ["Bocholt"]
+    assert result["prematch_matches"][0].feed_type == "prematch"
     assert feed.last_good() == []
 
 

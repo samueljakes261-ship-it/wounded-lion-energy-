@@ -189,7 +189,7 @@ class Kolay90PrematchFeed:
             merge_matches,
             parse_endpoint_payload,
         )
-        from parsers.kolay90_prematch.parser import parse_live_payload
+        from parsers.kolay90_prematch.parser import parse_live_payload, parse_payload
 
         collected = datetime.now(timezone.utc)
         mac = _safe_fetch(lambda: fetch_getmaclar(self._page))
@@ -198,8 +198,10 @@ class Kolay90PrematchFeed:
         )
         authenticated = _board_authenticated(mac) or _board_authenticated(upcoming)
         parsed = []
+        prematch = []
         if mac.get("json") and not mac.get("unauthenticated"):
             parsed.extend(parse_live_payload(mac.get("payload"), collected))
+            prematch = to_match_odds(parse_payload(mac.get("payload"), collected))
         if upcoming.get("json") and not upcoming.get("unauthenticated"):
             parsed.extend(
                 parse_endpoint_payload(LIVE_UPCOMING, upcoming.get("payload"), collected)
@@ -208,13 +210,15 @@ class Kolay90PrematchFeed:
         print(
             f"[KOLAY90 LIVE] getMaclar status={mac.get('status')} "
             f"upcoming={upcoming.get('status')} "
-            f"authenticated={str(authenticated).lower()} odds={len(matches)}",
+            f"authenticated={str(authenticated).lower()} "
+            f"live_odds={len(matches)} prematch_odds={len(prematch)}",
             flush=True,
         )
         return {
             "ok": authenticated,
             "authenticated": authenticated,
             "matches": matches,
+            "prematch_matches": prematch,
             "failure": None if authenticated else "login_expired",
         }
 
