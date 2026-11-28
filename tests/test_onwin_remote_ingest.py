@@ -130,6 +130,64 @@ def test_live_feed_is_fresh_only_inside_the_engine_window(snapshot_file):
     assert live_feed(NOW + timedelta(seconds=31)) is None
 
 
+def test_live_over_under_line_reaches_the_engine(snapshot_file):
+    from models.markets import TARGET_OU_LINE, arb_group_key
+
+    totals = MatchOdds(
+        bookmaker="OnWin",
+        competition="League",
+        sport="football",
+        market="over_under",
+        home_team="Home",
+        away_team="Away",
+        home_odds=1.85,
+        draw_odds=0.0,
+        away_odds=1.95,
+        start_time=NOW,
+        collected_at=NOW,
+        feed_type="live",
+        line=TARGET_OU_LINE,
+    )
+    stored = accept_remote_snapshot(
+        {"matches": [match_to_payload(totals)]},
+        "Bearer local-test-token",
+        NOW,
+    )
+    assert stored["accepted"] is True
+    row = json.loads(snapshot_path().read_text(encoding="utf-8"))["matches"][0]
+    assert row["line"] == TARGET_OU_LINE
+    loaded = live_feed(NOW)["matches"][0]
+    other = MatchOdds(
+        bookmaker="Orbit",
+        competition="League",
+        sport="football",
+        market="Over/Under 2.5",
+        home_team="Home",
+        away_team="Away",
+        home_odds=1.9,
+        draw_odds=0.0,
+        away_odds=1.9,
+        start_time=NOW,
+        collected_at=NOW,
+        feed_type="live",
+        line=TARGET_OU_LINE,
+    )
+    assert arb_group_key(loaded) == arb_group_key(other)
+    # A snapshot written before the line was stored still groups at 2.5.
+    bare = match_to_payload(totals)
+    del bare["line"]
+    later = NOW + timedelta(seconds=1)
+    replaced = accept_remote_snapshot(
+        {"matches": [bare]},
+        "Bearer local-test-token",
+        later,
+    )
+    assert replaced["accepted"] is True
+    recovered = live_feed(later)["matches"][0]
+    assert recovered.line == TARGET_OU_LINE
+    assert arb_group_key(recovered) == arb_group_key(other)
+
+
 def _tree(status: str) -> dict:
     return {
         "sports": {

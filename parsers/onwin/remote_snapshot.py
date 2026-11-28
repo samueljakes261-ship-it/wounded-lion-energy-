@@ -58,7 +58,7 @@ def _iso(value: datetime) -> str:
 
 
 def match_to_payload(match: MatchOdds) -> dict:
-    return {
+    payload = {
         "bookmaker": BOOKMAKER,
         "competition": match.competition,
         "sport": match.sport,
@@ -72,6 +72,9 @@ def match_to_payload(match: MatchOdds) -> dict:
         "collected_at": _iso(match.collected_at),
         "feed_type": "live",
     }
+    if match.line is not None:
+        payload["line"] = match.line
+    return payload
 
 
 def match_from_payload(row: dict, now: datetime) -> MatchOdds:
@@ -96,6 +99,21 @@ def match_from_payload(row: dict, now: datetime) -> MatchOdds:
         away = float(row["away_odds"])
     except (KeyError, TypeError, ValueError) as exc:
         raise IngestRejected(400, "match odds are missing") from exc
+    line = row.get("line")
+    if line is not None and line != "":
+        line = float(line)
+    elif str(row.get("market") or "").strip().lower().replace("-", "_").replace("/", "") in {
+        "over_under",
+        "overunder",
+        "overunder25",
+        "overunder2.5",
+    }:
+        # The live collector only emits the 2.5 total. Older snapshot
+        # files omitted the line, so the engine grouped these rows away
+        # from every other book and the over/under arb never fired.
+        line = 2.5
+    else:
+        line = None
     return MatchOdds(
         bookmaker=BOOKMAKER,
         competition=str(row.get("competition") or ""),
@@ -109,6 +127,7 @@ def match_from_payload(row: dict, now: datetime) -> MatchOdds:
         start_time=start,
         collected_at=collected,
         feed_type="live",
+        line=line,
     )
 
 
@@ -176,6 +195,7 @@ def _store_body(body: dict, current_time: datetime, *, force: bool = False) -> d
             start_time=match.start_time,
             collected_at=current_time,
             feed_type="live",
+            line=match.line,
         )
         for match in parsed
     ]
