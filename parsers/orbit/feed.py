@@ -4,7 +4,11 @@ import time
 from parsers.orbit.adapter import OrbitAdapter
 from parsers.orbit.client import OrbitWebSocketClient, is_orbit_heartbeat
 from parsers.orbit.parser import OrbitParser
-from parsers.orbit.rest import fetch_live_page, get_all_live_markets
+from parsers.orbit.rest import (
+    fetch_live_page,
+    fetch_soccer_inplay_markets,
+    get_all_live_markets,
+)
 from parsers.orbit_prematch.catalogue import normalize_prematch_market
 
 
@@ -46,6 +50,7 @@ class OrbitFeed:
         self._last_catalogue_refresh = 0.0
         self._catalogue_task = None
         self._bootstrap_task = None
+        self._inplay_from_sport_page = False
         # selection_id -> last known {"back", "lay", "traded_volume"},
         # shared across every receive_next() call for the lifetime of
         # this session. Orbit only repeats a runner's ladder in a frame
@@ -225,16 +230,34 @@ class OrbitFeed:
         print("[ORBIT] Page ready")
         added = await self._subscribe_markets(markets)
         if added == 0:
+            # Highlights produced nothing the parser can price. Three of
+            # those failures in a row is what the dashboard calls
+            # DEGRADED, even while prematch is reading the same site.
+            # The sport page already includes today's in-play soccer.
+            try:
+                fallback = await asyncio.to_thread(fetch_soccer_inplay_markets)
+            except Exception as exc:
+                fallback = []
+                print(
+                    "[ORBIT] In-play sport page failed "
+                    f"({type(exc).__name__}: {exc})"
+                )
+            added = await self._subscribe_markets(fallback)
+            self._inplay_from_sport_page = added > 0
+            if added:
+                print(
+                    f"[ORBIT] Highlights page was empty; subscribed to "
+                    f"{added} in-play soccer markets from the sport page"
+                )
+                last_page = True
+        if added == 0:
             sample = markets[0] if markets else None
             keys = sorted(sample.keys()) if isinstance(sample, dict) else []
             raise RuntimeError(
                 "Orbit live catalogue page returned no subscribable markets"
                 + (f" (row keys={keys})" if keys else "")
             )
-        print(
-            f"[ORBIT] Subscribing to {added} live markets "
-            f"from the first page"
-        )
+        print(f"[ORBIT] Subscribed to {added} live markets")
         self._last_catalogue_refresh = time.monotonic()
         self._closed = False
         if last_page:
@@ -321,25 +344,20 @@ class OrbitFeed:
                 raise
 
     async def _refresh_catalogue(self):
-        markets = await asyncio.to_thread(get_all_live_markets)
+        markets = list(await asyncio.to_thread(get_all_live_markets))
+        if self._inplay_from_sport_page:
+            try:
+                markets.extend(await asyncio.to_thread(fetch_soccer_inplay_markets))
+            except Exception as exc:
+                print(
+                    "[ORBIT] WARNING: In-play sport page refresh failed "
+                    f"({type(exc).__name__}: {exc})"
+                )
         self._last_catalogue_refresh = time.monotonic()
-        new_count = 0
-
-        for market in markets:
-            market_id = market["marketId"]
-            self._catalogue[market_id] = market
-
-            if market_id in self._subscribed_ids:
-                continue
-
-            await self.client.subscribe(
-                market_id,
-                market["event"]["id"],
-            )
-            self._subscribed_ids.add(market_id)
-            new_count += 1
-
-        return new_count
+        # Prepare before storing. Writing the raw row here used to wipe
+        # home/away names the parser needs, so every later frame was
+        # skipped and the book went stale.
+        return await self._subscribe_markets(markets)
 
     async def _maybe_refresh_catalogue(self):
         """

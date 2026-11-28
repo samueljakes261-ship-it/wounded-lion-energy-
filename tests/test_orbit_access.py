@@ -86,6 +86,40 @@ def test_live_catalogue_flattens_event_wrappers():
     assert rows[0]["event"]["id"] == 9
 
 
+def test_soccer_inplay_rows_come_from_the_sport_page(monkeypatch):
+    pages = [
+        {
+            "marketCatalogueList": {
+                "content": [
+                    {
+                        "marketId": "1.1",
+                        "marketName": "Match Odds",
+                        "inPlay": True,
+                        "event": {"id": "9", "inPlay": True, "name": "Home vs Away"},
+                        "runners": [{"selectionId": 1, "runnerName": "Home"}],
+                    },
+                    {
+                        "marketId": "1.2",
+                        "marketName": "Match Odds",
+                        "inPlay": False,
+                        "event": {"id": "10", "name": "Later vs Side"},
+                        "runners": [{"selectionId": 2, "runnerName": "Later"}],
+                    },
+                ],
+                "last": True,
+            }
+        }
+    ]
+
+    def fake_post(tab, page):
+        assert tab == "TODAY"
+        return pages[page]
+
+    monkeypatch.setattr("parsers.orbit_prematch.rest._post_page", fake_post)
+    rows = orbit_rest.fetch_soccer_inplay_markets()
+    assert [row["marketId"] for row in rows] == ["1.1"]
+
+
 def test_repeated_highlights_page_does_not_keep_paging(monkeypatch):
     page = {
         "marketCatalogueList": {

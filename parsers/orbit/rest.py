@@ -213,3 +213,43 @@ def get_all_live_markets():
             break
 
     return all_markets
+
+
+def fetch_soccer_inplay_markets(max_pages: int = 5):
+    """In-play soccer from the sport page prematch already uses.
+
+    The highlights feed is what live subscribes to first. When that
+    page has no market the parser can price, prematch's TODAY catalogue
+    still carries the in-play rows it deliberately skips. Those rows
+    are the live book.
+    """
+    from parsers.orbit_prematch.rest import (
+        _extract_markets,
+        _is_match_odds,
+        _is_over_under_2_5,
+        _post_page,
+    )
+
+    kept = []
+    seen = set()
+    for page in range(max_pages):
+        data = _post_page("TODAY", page)
+        markets = _extract_markets(data)
+        for market in markets:
+            if not isinstance(market, dict):
+                continue
+            event = market.get("event") or {}
+            if market.get("inPlay") is not True and event.get("inPlay") is not True:
+                continue
+            if not (_is_match_odds(market) or _is_over_under_2_5(market)):
+                continue
+            market_id = market.get("marketId")
+            if not market_id or market_id in seen:
+                continue
+            seen.add(market_id)
+            kept.append(market)
+        catalogue = data.get("marketCatalogueList") if isinstance(data, dict) else None
+        last = isinstance(catalogue, dict) and catalogue.get("last") is True
+        if last or not markets:
+            break
+    return kept

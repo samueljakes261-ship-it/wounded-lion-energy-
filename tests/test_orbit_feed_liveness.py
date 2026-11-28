@@ -130,6 +130,10 @@ async def test_empty_first_page_does_not_look_like_a_live_session(monkeypatch):
         "parsers.orbit.feed.fetch_live_page",
         lambda page: ([], True),
     )
+    monkeypatch.setattr(
+        "parsers.orbit.feed.fetch_soccer_inplay_markets",
+        lambda: [],
+    )
     feed = OrbitFeed()
 
     async def connect():
@@ -166,6 +170,60 @@ async def test_named_event_without_home_team_is_still_subscribed(monkeypatch):
     assert subscribed == [("1.1", 9)]
     assert feed._catalogue["1.1"]["event"]["homeTeam"] == "Home FC"
     await feed.close()
+
+
+@pytest.mark.anyio
+async def test_empty_highlights_uses_inplay_rows_from_the_sport_page(monkeypatch):
+    monkeypatch.setattr(
+        "parsers.orbit.feed.fetch_live_page",
+        lambda page: ([], True),
+    )
+    row = _market("1.9")
+    row["inPlay"] = True
+    monkeypatch.setattr(
+        "parsers.orbit.feed.fetch_soccer_inplay_markets",
+        lambda: [row],
+    )
+    feed = OrbitFeed()
+
+    async def connect():
+        return None
+
+    subscribed = []
+
+    async def subscribe(market_id, event_id):
+        subscribed.append(market_id)
+
+    feed.client.connect = connect
+    feed.client.subscribe = subscribe
+    count = await feed.connect_and_subscribe()
+    assert count == 1
+    assert subscribed == ["1.9"]
+    assert feed._inplay_from_sport_page is True
+    await feed.close()
+
+
+@pytest.mark.anyio
+async def test_catalogue_refresh_keeps_team_names(monkeypatch):
+    raw = _market("1.1")
+    raw["event"] = {"id": 9, "name": "Home FC vs Away FC"}
+    monkeypatch.setattr(
+        "parsers.orbit.feed.get_all_live_markets",
+        lambda: [raw],
+    )
+    feed = OrbitFeed()
+    subscribed = []
+
+    async def subscribe(market_id, event_id):
+        subscribed.append(market_id)
+
+    feed.client.subscribe = subscribe
+    added = await feed._refresh_catalogue()
+    assert added == 1
+    assert feed._catalogue["1.1"]["event"]["homeTeam"] == "Home FC"
+    await feed._refresh_catalogue()
+    assert feed._catalogue["1.1"]["event"]["homeTeam"] == "Home FC"
+    assert subscribed == ["1.1"]
 
 
 @pytest.mark.anyio
