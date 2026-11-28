@@ -171,15 +171,20 @@ def test_target_info_keeps_the_sportsbook_address():
     assert feed.lane_title["live"] == "Live soccer"
 
 
-def test_attached_frame_is_not_paused_for_the_debugger():
-    """Pausing odds responses left the sportsbook with no later polls."""
+def test_attached_frame_is_released_after_network_is_enabled():
+    """Hold a new frame only until Network is on, then let it run.
+
+    The live tab's first odds call happens as the frame starts. Missing
+    that call left live_requests at 0. Leaving the frame paused stopped
+    later polls.
+    """
     feed = CdpFrameFeed()
     feed.handle_message(
         {
             "method": "Target.attachedToTarget",
             "params": {
                 "sessionId": "child",
-                "waitingForDebugger": False,
+                "waitingForDebugger": True,
                 "targetInfo": {
                     "type": "iframe",
                     "url": "https://onwin4921.com/sportsbook/live/main-line/soccer",
@@ -190,10 +195,54 @@ def test_attached_frame_is_not_paused_for_the_debugger():
     methods = [item["method"] for item in feed.commands]
     assert "Fetch.enable" not in methods
     assert "Fetch.continueResponse" not in methods
+    assert methods.index("Network.enable") < methods.index("Runtime.runIfWaitingForDebugger")
     attach = [
         item for item in feed.commands if item["method"] == "Target.setAutoAttach"
     ][-1]
-    assert attach["params"]["waitForDebuggerOnStart"] is False
+    assert attach["params"]["waitForDebuggerOnStart"] is True
+
+
+def test_live_navigation_labels_the_blob_frame():
+    feed = CdpFrameFeed()
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": "live-page",
+                "targetInfo": {"targetId": "t-live", "type": "page", "url": "about:blank"},
+            },
+        }
+    )
+    feed.handle_message(
+        {
+            "method": "Target.attachedToTarget",
+            "sessionId": "live-page",
+            "params": {
+                "sessionId": "blob",
+                "targetInfo": {
+                    "targetId": "t-blob",
+                    "type": "iframe",
+                    "url": "blob:https://onwin4921.com/abc",
+                },
+            },
+        }
+    )
+    assert feed._session_lane["blob"] == ""
+    feed.handle_message(
+        {
+            "method": "Target.targetInfoChanged",
+            "params": {
+                "targetInfo": {
+                    "targetId": "t-live",
+                    "type": "page",
+                    "url": "https://onwin4921.com/sportsbook/live/main-line/soccer",
+                    "title": "Live",
+                }
+            },
+        }
+    )
+    assert feed._session_lane["blob"] == "live"
+    assert feed._lane_page["live"] == "live-page"
 
 
 def test_blank_iframe_keeps_its_parent_lane_and_a_body_is_captured():

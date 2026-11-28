@@ -35,7 +35,6 @@ from pathlib import Path
 
 from experiments.onwin_vps.book import CollectionBook
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
-from experiments.onwin_vps.listen import KEEP_AWAKE_SECONDS
 from experiments.onwin_vps.safety import OnwinVpsGuardError, validate_target
 from parsers.kolay90_prematch.login import is_challenge_text, read_tab_quickly
 from parsers.onwin.local_collector import (
@@ -415,22 +414,6 @@ def _disconnect(playwright) -> None:
         pass
 
 
-def _short(page, timeout_ms: int, action):
-    setter = getattr(page, "set_default_timeout", None)
-    try:
-        if setter is not None:
-            setter(timeout_ms)
-        return action()
-    except Exception:
-        return None
-    finally:
-        if setter is not None:
-            try:
-                setter(30000)
-            except Exception:
-                pass
-
-
 def read_captured_body(session, request_id: str):
     """Read one finished response.
 
@@ -448,34 +431,6 @@ def read_captured_body(session, request_id: str):
     if not body:
         return None
     return json.loads(body)
-
-
-def _hold_focus(session=None, feed=None) -> None:
-    """Keep Chrome from treating the live tab as hidden.
-
-    Raising the tab on a timer counted as a focus change. The sportsbook
-    then stopped its live poll. The nudge goes out on the browser socket.
-    A Playwright send here waits forever and the next odds responses are
-    never delivered.
-    """
-    del session
-    if feed is None:
-        return
-    try:
-        feed.nudge_lane("live")
-    except Exception:
-        pass
-
-
-def _page_text(page) -> str:
-    text = _short(
-        page,
-        1500,
-        lambda: page.evaluate(
-            "() => (document.body && document.body.innerText || '').slice(0, 500)"
-        ),
-    )
-    return text or ""
 
 
 def _goto(page, url: str, label: str, wait_until: str = "domcontentloaded", timeout: int = 60000) -> None:
@@ -915,7 +870,6 @@ def run_forever(book: CollectionBook | None = None) -> int:
 
                 started = time.time()
                 last_heartbeat = started
-                last_awake = 0.0
                 cycles = {"live": started, "prematch": started}
                 saw_challenge = {"live": False, "prematch": False}
                 while True:
@@ -966,13 +920,6 @@ def run_forever(book: CollectionBook | None = None) -> int:
                         _log(f"{lane_name} reload started.")
                         feed.pump_for(1.0)
                         _pump_frames()
-                    if (
-                        now - last_awake >= KEEP_AWAKE_SECONDS
-                        and feed is not None
-                        and not book.live_challenge
-                    ):
-                        last_awake = now
-                        feed.nudge_lane("live")
                     if now - last_heartbeat >= 30:
                         last_heartbeat = now
                         _log(

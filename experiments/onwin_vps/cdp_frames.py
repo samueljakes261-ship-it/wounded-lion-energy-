@@ -112,6 +112,7 @@ class CdpFrameFeed:
         self._next_id = 0
         self._session_lane: dict[str, str] = {}
         self._session_parent: dict[str, str] = {}
+        self._target_session: dict[str, str] = {}
         self._lane_page: dict[str, str] = {}
         self._pending: dict[tuple[str, str], dict] = {}
         self._bodies: dict[int, dict] = {}
@@ -165,7 +166,7 @@ class CdpFrameFeed:
             "Target.setAutoAttach",
             {
                 "autoAttach": True,
-                "waitForDebuggerOnStart": False,
+                "waitForDebuggerOnStart": True,
                 "flatten": True,
             },
         )
@@ -241,16 +242,19 @@ class CdpFrameFeed:
             return
         info = params.get("targetInfo") or {}
         url = str(info.get("url") or "")
+        target_id = str(info.get("targetId") or "")
+        if target_id:
+            self._target_session[target_id] = child
         if parent:
             self._session_parent[child] = parent
         direct = lane_for_target(url)
-        inherited = self._session_lane.get(parent, "") if parent else ""
+        inherited = self._lane_of(parent) if parent else ""
         lane = direct or inherited
         self._session_lane[child] = lane
         if lane:
             self._assign_lane(child, lane)
         if direct:
-            self._lane_page[direct] = child
+            self._bind_page(direct, child, info)
             self._remember_page(direct, url, str(info.get("title") or ""))
         self.targets_seen += 1
         if url:
@@ -267,13 +271,34 @@ class CdpFrameFeed:
             "Target.setAutoAttach",
             {
                 "autoAttach": True,
-                "waitForDebuggerOnStart": False,
+                "waitForDebuggerOnStart": True,
                 "flatten": True,
             },
             child,
         )
-        if params.get("waitingForDebugger"):
-            self._command("Runtime.runIfWaitingForDebugger", {}, child)
+        # The frame stays paused only until Network is on, then it is
+        # released. That catches the live tab's first odds call. Leaving
+        # it paused is what stopped later polls.
+        self._command("Runtime.runIfWaitingForDebugger", {}, child)
+
+    def _bind_page(self, lane: str, session_id: str, info: dict) -> None:
+        """Remember the tab to reload. An iframe must not replace that tab."""
+        if not session_id or lane not in self.lane_url:
+            return
+        target_type = str(info.get("type") or "")
+        if target_type == "page" or lane not in self._lane_page:
+            self._lane_page[lane] = session_id
+
+    def _lane_of(self, session_id: str) -> str:
+        seen: set[str] = set()
+        current = session_id
+        while current and current not in seen:
+            seen.add(current)
+            lane = self._session_lane.get(current) or ""
+            if lane:
+                return lane
+            current = self._session_parent.get(current, "")
+        return ""
 
     def _remember_page(self, lane: str, url: str, title: str) -> None:
         if lane not in self.lane_url:
@@ -288,6 +313,10 @@ class CdpFrameFeed:
         lane = lane_for_target(url)
         if not lane:
             return
+        session_id = self._target_session.get(str(info.get("targetId") or ""), "")
+        if session_id:
+            self._assign_lane(session_id, lane)
+            self._bind_page(lane, session_id, info)
         self._remember_page(lane, url, str(info.get("title") or ""))
         self.last_target_url = url
 
@@ -332,10 +361,7 @@ class CdpFrameFeed:
         kind = feed_kind(url)
         if kind is None or int(response.get("status") or 0) >= 400:
             return
-        lane = self._session_lane.get(session_id) or ""
-        if not lane:
-            lane = self._session_lane.get(self._session_parent.get(session_id, ""), "")
-        lane = lane or lane_for_target(url)
+        lane = self._lane_of(session_id) or lane_for_target(url)
         self._pending[(session_id, request_id)] = {
             "url": url,
             "lane": lane,
