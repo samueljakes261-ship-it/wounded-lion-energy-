@@ -33,6 +33,10 @@ def read_available(sock) -> bytes | None:
         chunk = sock.recv(1 << 16)
     except (TimeoutError, BlockingIOError, InterruptedError, socket.timeout):
         return b""
+    except OSError as exc:
+        if getattr(exc, "errno", None) in (11, 35, 10035):
+            return b""
+        return None
     if chunk == b"":
         return None
     return chunk
@@ -103,6 +107,8 @@ class CdpFrameFeed:
         self.noticed: list[str] = []
         self.targets_seen = 0
         self.last_target_url = ""
+        self.lane_url = {"live": "", "prematch": ""}
+        self.lane_title = {"live": "", "prematch": ""}
         self._next_id = 0
         self._session_lane: dict[str, str] = {}
         self._session_parent: dict[str, str] = {}
@@ -150,6 +156,10 @@ class CdpFrameFeed:
         self.buf = bytearray(data.split(b"\r\n\r\n", 1)[1])
         self.alive = True
         sock.settimeout(0)
+        try:
+            sock.setblocking(False)
+        except Exception:
+            pass
         self._command("Target.setDiscoverTargets", {"discover": True})
         self._command(
             "Target.setAutoAttach",
@@ -209,6 +219,8 @@ class CdpFrameFeed:
         parent = msg.get("sessionId")
         if method == "Target.attachedToTarget":
             self._attach(params, parent if isinstance(parent, str) else "")
+        elif method == "Target.targetInfoChanged":
+            self._target_info(params.get("targetInfo") or {})
         elif method == "Network.responseReceived":
             self._response(params, parent if isinstance(parent, str) else "")
         elif method == "Network.loadingFinished":
@@ -239,6 +251,7 @@ class CdpFrameFeed:
             self._assign_lane(child, lane)
         if direct:
             self._lane_page[direct] = child
+            self._remember_page(direct, url, str(info.get("title") or ""))
         self.targets_seen += 1
         if url:
             self.last_target_url = url
@@ -261,6 +274,22 @@ class CdpFrameFeed:
         )
         if params.get("waitingForDebugger"):
             self._command("Runtime.runIfWaitingForDebugger", {}, child)
+
+    def _remember_page(self, lane: str, url: str, title: str) -> None:
+        if lane not in self.lane_url:
+            return
+        if url:
+            self.lane_url[lane] = url
+        if title:
+            self.lane_title[lane] = title
+
+    def _target_info(self, info: dict) -> None:
+        url = str(info.get("url") or "")
+        lane = lane_for_target(url)
+        if not lane:
+            return
+        self._remember_page(lane, url, str(info.get("title") or ""))
+        self.last_target_url = url
 
     def reload_lane(self, lane: str, url: str = "") -> bool:
         """Reload one sportsbook page without waiting for Playwright.
@@ -380,6 +409,8 @@ class CdpFrameFeed:
         if session_id:
             msg["sessionId"] = session_id
         self.commands.append(msg)
+        if len(self.commands) > 40:
+            del self.commands[:-40]
         if self.sock is not None and self.alive:
             self._send_text_opcode(json.dumps(msg).encode("utf-8"), 0x1)
         return self._next_id

@@ -209,13 +209,15 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
 def store_local_snapshot(matches, now: datetime | None = None) -> dict:
     """Write live odds from a collector on this machine. No ingest token."""
     current_time = now or datetime.now(timezone.utc)
-    if not matches:
+    rows = []
+    for match in matches or []:
+        try:
+            rows.append(match_to_payload(match))
+        except Exception:
+            continue
+    if not rows:
         return {"accepted": False, "reason": "no matches"}
-    return _store_body(
-        {"matches": [match_to_payload(match) for match in matches]},
-        current_time,
-        force=True,
-    )
+    return _store_body({"matches": rows}, current_time, force=True)
 
 
 def peek_stored(now: datetime | None = None) -> dict | None:

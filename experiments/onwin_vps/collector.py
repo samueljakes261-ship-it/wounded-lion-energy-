@@ -35,15 +35,7 @@ from pathlib import Path
 
 from experiments.onwin_vps.book import CollectionBook
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
-from experiments.onwin_vps.listen import (
-    KEEP_AWAKE_SECONDS,
-    KEEP_AWAKE_SOURCE,
-    REPLAY_SOURCE,
-    SNAPSHOT_REPLAY_GAP_SECONDS,
-    LaneTap,
-    should_keep_awake,
-    should_replay_feed,
-)
+from experiments.onwin_vps.listen import KEEP_AWAKE_SECONDS
 from experiments.onwin_vps.safety import OnwinVpsGuardError, validate_target
 from parsers.kolay90_prematch.login import is_challenge_text, read_tab_quickly
 from parsers.onwin.local_collector import (
@@ -828,187 +820,18 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 book.prematch_page = prematch_page.url or ""
                 _write_status(book)
 
-                taps = {"live": LaneTap(), "prematch": LaneTap()}
-                fallback: list = []
-                # Odds bodies are read on the browser socket only. Enabling
-                # Network on the Playwright connection as well made Chrome
-                # buffer every response twice. A later getResponseBody on
-                # that connection then waited forever, the socket was not
-                # read, and both polls stopped.
-                _log("Capturing odds responses on the browser socket.")
-
-                def _on_response(response):
-                    # Bodies are read on the loop. The top-document debugger
-                    # does not see the sportsbook frame, so this stays on
-                    # even after that debugger attaches.
-                    try:
-                        url = response.url or ""
-                    except Exception:
-                        return
-                    if feed_kind(url) is None:
-                        _note_feed_url(url)
-                        return
-                    if len(fallback) >= 30:
-                        del fallback[:-29]
-                    fallback.append(response)
-
-                def _on_socket(websocket, lane_name: str):
-                    tap = taps[lane_name]
-
-                    def received(payload):
-                        if isinstance(payload, bytes):
-                            payload = payload.decode("utf-8", "replace")
-                        if isinstance(payload, str):
-                            tap.note_socket(payload)
-
-                    try:
-                        websocket.on("framereceived", received)
-                    except Exception:
-                        pass
-
-                def _on_finished(request):
-                    """Same interception as the PC collector: the window's own calls."""
-                    try:
-                        if "kolay" in (request.url or "").lower():
-                            return
-                        response = request.response()
-                    except Exception:
-                        return
-                    if response is None:
-                        return
-                    _on_response(response)
+                # Odds bodies are read on the browser socket only. A Playwright
+                # callback that asks for the response waits on the same
+                # connection, the watch loop never comes back, and later
+                # polls stay unread while this process still says watching.
+                def _on_finished(_request) -> None:
+                    return
 
                 try:
                     context.on("requestfinished", _on_finished)
                 except Exception:
                     pass
-                for watched, lane_name in ((live_page, "live"), (prematch_page, "prematch")):
-                    try:
-                        watched.on("response", _on_response)
-                    except Exception:
-                        pass
-                    try:
-                        watched.on(
-                            "websocket",
-                            lambda websocket, lane_name=lane_name: _on_socket(websocket, lane_name),
-                        )
-                    except Exception:
-                        pass
-
-                def drain_tap(lane_name: str) -> None:
-                    tap = taps[lane_name]
-                    for item in tap.take_ready():
-                        if item.get("kind") != "socket":
-                            continue
-                        try:
-                            apply_captured(
-                                item["url"],
-                                json.loads(item["payload"]),
-                                lane_name,
-                                kind="update",
-                            )
-                        except Exception as exc:
-                            book.last_error = type(exc).__name__
-                            _log(f"response skipped ({type(exc).__name__})")
-
-                def drain_fallback() -> None:
-                    if not fallback:
-                        return
-                    batch = fallback[:]
-                    fallback.clear()
-                    for response in batch:
-                        try:
-                            _note_feed_url(response.url or "")
-                        except Exception as exc:
-                            book.last_error = type(exc).__name__
-                            _log(f"response skipped ({type(exc).__name__})")
-
-                def read_live_tab():
-                    live_read = read_tab_quickly(live_page)
-                    live_title = live_read[0] if live_read else ""
-                    live_url = live_read[1] if live_read else book.live_page
-                    live_text = ""
-                    if live_read and not is_challenge_text(live_title, live_url) and book.live_requests == 0:
-                        live_text = _page_text(live_page)
-                    challenge = bool(live_read) and live_page_is_challenge(live_title, live_url, live_text)
-                    if live_read is None:
-                        book.live_challenge = True if quiet["saw_challenge"] else book.live_challenge
-                    else:
-                        book.live_title = live_title
-                        book.live_challenge = challenge
-                    return live_read is not None, challenge, live_title
-
-                def poke_live(now: float, readable: bool, challenge: bool) -> None:
-                    blocked = challenge or not readable
-                    if should_keep_awake(
-                        challenge=blocked,
-                        seconds_since_awake=now - quiet["last_awake"],
-                    ):
-                        quiet["last_awake"] = now
-                        _hold_focus(feed=frame_feed)
-                        try:
-                            live_page.set_default_timeout(1500)
-                            live_page.evaluate(KEEP_AWAKE_SOURCE)
-                        except Exception as exc:
-                            _log(f"live tab was not marked visible ({type(exc).__name__})")
-                        finally:
-                            try:
-                                live_page.set_default_timeout(20000)
-                            except Exception:
-                                pass
-                    call = taps["live"].replay_choice(quiet["prefer_snapshot"])
-                    gap = SNAPSHOT_REPLAY_GAP_SECONDS if call and call["kind"] == "snapshot" else 4.0
-                    if not should_replay_feed(
-                        seconds_since_traffic=now - quiet["last_traffic"],
-                        seconds_since_replay=now - quiet["last_replay"],
-                        challenge=blocked,
-                        have_request=call is not None,
-                        minimum_gap=gap,
-                    ):
-                        return
-                    readable, challenge, _title = read_live_tab()
-                    if challenge or not readable:
-                        quiet["saw_challenge"] = quiet["saw_challenge"] or challenge
-                        quiet["last_replay"] = now + 12
-                        return
-                    quiet["last_replay"] = now
-                    before = book.responses_received
-                    _log(
-                        "live feed was quiet. Asking the open page again. "
-                        f"path={_safe_path(call['url'])}"
-                    )
-                    status = None
-                    try:
-                        live_page.set_default_timeout(8000)
-                        status = live_page.evaluate(
-                            REPLAY_SOURCE,
-                            {
-                                "url": call["url"],
-                                "method": call["method"],
-                                "headers": call["headers"],
-                                "body": call["body"],
-                            },
-                        )
-                    except Exception as exc:
-                        _log(f"live feed was not asked again ({type(exc).__name__})")
-                        quiet["prefer_snapshot"] = True
-                        quiet["last_replay"] = now + 12
-                        return
-                    finally:
-                        try:
-                            live_page.set_default_timeout(20000)
-                        except Exception:
-                            pass
-                    drain_tap("live")
-                    if book.responses_received != before:
-                        quiet["seen_responses"] = book.responses_received
-                        quiet["last_traffic"] = time.time()
-                        quiet["prefer_snapshot"] = False
-                        return
-                    quiet["prefer_snapshot"] = True
-                    quiet["last_replay"] = now + 12
-                    if isinstance(status, int):
-                        _log(f"live feed answered HTTP {status}. The tab stays open.")
+                _log("Capturing odds responses on the browser socket.")
 
                 try:
                     live_page.set_default_timeout(20000)
@@ -1029,15 +852,17 @@ def run_forever(book: CollectionBook | None = None) -> int:
                     live_page.bring_to_front()
                 except Exception:
                     pass
-                _hold_focus(feed=frame_feed)
                 _write_status(book, force=True)
                 _log("Watching get_main_line.erisgaming. Ctrl+C stops only this collector.")
                 _log(f"tabs={len(context.pages)} live={book.live_page}")
                 _log(f"prematch tab {book.prematch_page}")
                 _log(
                     "Live reloads every 60s and prematch every 120s. "
-                    "Odds endpoints in each window are parsed as they arrive."
+                    "Each odds endpoint is parsed as it arrives."
                 )
+                _disconnect(playwright)
+                playwright = None
+                _log("Playwright released. Chrome stays open and the browser socket keeps the odds.")
                 frame_socket = {"url": "", "next": 0.0}
 
                 def _open_frame_feed() -> None:
@@ -1088,149 +913,78 @@ def run_forever(book: CollectionBook | None = None) -> int:
                             book.last_error = type(exc).__name__
                             _log(f"frame response skipped ({type(exc).__name__})")
 
-                last_heartbeat = time.time()
-                watching_since = last_heartbeat
-                cycles = {"live": 0.0, "prematch": 0.0}
-                blips = {"n": 0}
-                quiet = {
-                    "seen_responses": book.responses_received,
-                    "last_traffic": watching_since,
-                    "saw_challenge": False,
-                    "last_awake": 0.0,
-                    "last_replay": 0.0,
-                    "last_title": 0.0,
-                    "prefer_snapshot": False,
-                    "readable": False,
-                }
+                started = time.time()
+                last_heartbeat = started
+                last_awake = 0.0
+                cycles = {"live": started, "prematch": started}
+                saw_challenge = {"live": False, "prematch": False}
                 while True:
                     _pump_frames()
                     republish()
-                    try:
-                        live_page.wait_for_timeout(500)
-                    except Exception as exc:
-                        blips["n"] += 1
-                        book.last_error = type(exc).__name__
-                        if blips["n"] >= 3 or not _chrome_listening():
-                            raise
-                        _log(
-                            f"debugger blip ({type(exc).__name__}). "
-                            "Odds stay published. Chrome stays open."
-                        )
-                        continue
-                    try:
-                        book.live_page = live_page.url or ""
-                        book.prematch_page = prematch_page.url or ""
+                    feed = frame_feed
+                    if feed is not None:
+                        if feed.lane_url.get("live"):
+                            book.live_page = feed.lane_url["live"]
+                        if feed.lane_url.get("prematch"):
+                            book.prematch_page = feed.lane_url["prematch"]
+                        if feed.lane_title.get("live"):
+                            book.live_title = feed.lane_title["live"]
                         book.page_loaded = _pages_loaded(book.live_page, book.prematch_page)
+                        book.live_challenge = is_challenge_text(
+                            book.live_title or "", book.live_page or ""
+                        )
                         book.chrome_listening = True
                         book.attached = True
-                        blips["n"] = 0
-                    except Exception as exc:
-                        blips["n"] += 1
-                        book.last_error = type(exc).__name__
-                        if blips["n"] >= 3 or not _chrome_listening():
-                            raise
-                        _log(
-                            f"tab read failed ({type(exc).__name__}). "
-                            "Odds stay published. Chrome stays open."
-                        )
-                        continue
-                    drain_tap("live")
-                    drain_tap("prematch")
-                    drain_fallback()
                     now = time.time()
-
-                    def _begin_cycle(page, page_url: str, lane_name: str, challenge: bool) -> bool:
-                        interval = LIVE_RELOAD_SECONDS if lane_name == "live" else PREMATCH_RELOAD_SECONDS
+                    for lane_name, page_url, interval in (
+                        ("live", live_page_url(), LIVE_RELOAD_SECONDS),
+                        ("prematch", prematch_page_url(), PREMATCH_RELOAD_SECONDS),
+                    ):
+                        page_now = feed.lane_url.get(lane_name, "") if feed is not None else ""
+                        title_now = feed.lane_title.get(lane_name, "") if feed is not None else ""
+                        challenge = is_challenge_text(title_now, page_now)
+                        if challenge and not saw_challenge[lane_name]:
+                            saw_challenge[lane_name] = True
+                            _log(
+                                f"Cloudflare check is on the {lane_name} tab. "
+                                "Leaving that page until it renders."
+                            )
                         if not should_start_reload_cycle(
                             seconds_since_reload=now - cycles[lane_name],
                             interval=interval,
                             challenge=challenge,
                         ):
-                            return False
+                            continue
                         cycles[lane_name] = time.time()
-                        if not _reload_sportsbook(
-                            page,
-                            page_url,
-                            lane_name,
-                            feed=frame_feed,
-                        ):
-                            return False
-                        if frame_feed is not None:
-                            frame_feed.pump_for(2.0)
-                        _pump_frames()
-                        _log(
-                            f"{lane_name} cycle open for {int(interval)}s. "
-                            "Each odds endpoint is parsed as it arrives."
-                        )
-                        return True
-
-                    live_due = now - cycles["live"] >= LIVE_RELOAD_SECONDS
-                    prematch_due = now - cycles["prematch"] >= PREMATCH_RELOAD_SECONDS
-                    if live_due or prematch_due:
-                        readable, challenge, _title = read_live_tab()
-                        quiet["readable"] = readable
-                        quiet["last_title"] = now
-                        started_cycle = False
-                        if live_due:
-                            started_cycle = _begin_cycle(
-                                live_page,
-                                live_page_url(),
-                                "live",
-                                challenge or not readable,
-                            )
-                        if prematch_due and not started_cycle:
-                            prematch_read = read_tab_quickly(prematch_page)
-                            prematch_challenge = prematch_read is None or is_challenge_text(
-                                prematch_read[0], prematch_read[1]
-                            )
-                            _begin_cycle(
-                                prematch_page,
-                                prematch_page_url(),
-                                "prematch",
-                                prematch_challenge,
-                            )
-                    if book.responses_received != quiet["seen_responses"]:
-                        quiet["seen_responses"] = book.responses_received
-                        quiet["last_traffic"] = now
-                    if now - quiet["last_title"] >= KEEP_AWAKE_SECONDS:
-                        readable, challenge, _title = read_live_tab()
-                        quiet["readable"] = readable
-                        quiet["last_title"] = now
                         if challenge:
-                            first_challenge = not quiet["saw_challenge"]
-                            quiet["saw_challenge"] = True
-                            if first_challenge:
-                                _log(
-                                    "Cloudflare check is on the live tab. "
-                                    "Leaving that page in front until it renders."
-                                )
-                    poke_live(now, quiet["readable"], book.live_challenge is True)
+                            continue
+                        marker = "sportsbook/live" if lane_name == "live" else "sportsbook/prelive"
+                        on_book = marker in page_now.lower() if page_now else True
+                        if feed is None or not feed.reload_lane(lane_name, "" if on_book else page_url):
+                            _log(f"{lane_name} reload is waiting for the sportsbook frame.")
+                            continue
+                        _log(f"{lane_name} reload started.")
+                        feed.pump_for(1.0)
+                        _pump_frames()
+                    if (
+                        now - last_awake >= KEEP_AWAKE_SECONDS
+                        and feed is not None
+                        and not book.live_challenge
+                    ):
+                        last_awake = now
+                        feed.nudge_lane("live")
                     if now - last_heartbeat >= 30:
                         last_heartbeat = now
-                        readable, challenge, title = read_live_tab()
-                        quiet["readable"] = readable
-                        quiet["last_title"] = now
                         _log(
                             f"still watching api_seen={book.api_seen} "
                             f"get_main_line={book.snapshots_seen} "
                             f"updates={book.updates_seen} "
-                            f"last_api={book.last_api_path} title={title!r} "
+                            f"responses={book.responses_received} "
+                            f"last_api={book.last_api_path} "
                             f"live={book.live_page}"
                         )
-                        if not readable:
-                            _log("Live tab title was not read. Leaving it open.")
-                        elif challenge:
-                            _log("Cloudflare check is on the live tab. Waiting for it to finish. Not reloading.")
-                        elif should_reload_live(title, book.live_page):
-                            _log("Live tab left the sportsbook. The next cycle opens it again.")
-                        prematch_read = read_tab_quickly(prematch_page)
-                        if prematch_read is None:
-                            _log("Prematch tab title was not read. Leaving it open.")
-                        elif is_challenge_text(prematch_read[0], prematch_read[1]):
-                            _log("Cloudflare check is on the prematch tab. Leaving it. Not reloading.")
-                        elif should_reload_prematch(prematch_read[0], book.prematch_page):
-                            _log("Prematch tab left prelive. The next cycle opens it again.")
                     _write_status(book)
+                    time.sleep(0.5)
             except KeyboardInterrupt:
                 _log("Stopped. The dedicated Chrome stays open.")
                 _disconnect(playwright)

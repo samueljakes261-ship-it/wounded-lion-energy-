@@ -154,6 +154,23 @@ def test_a_short_socket_write_closes_the_feed():
     assert feed.sock is None
 
 
+def test_target_info_keeps_the_sportsbook_address():
+    feed = CdpFrameFeed()
+    feed.handle_message(
+        {
+            "method": "Target.targetInfoChanged",
+            "params": {
+                "targetInfo": {
+                    "url": "https://onwin4921.com/sportsbook/live/main-line/soccer",
+                    "title": "Live soccer",
+                }
+            },
+        }
+    )
+    assert feed.lane_url["live"].endswith("/sportsbook/live/main-line/soccer")
+    assert feed.lane_title["live"] == "Live soccer"
+
+
 def test_attached_frame_is_not_paused_for_the_debugger():
     """Pausing odds responses left the sportsbook with no later polls."""
     feed = CdpFrameFeed()

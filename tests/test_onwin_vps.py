@@ -138,6 +138,8 @@ def test_vps_runner_does_not_launch_a_browser_or_touch_kolay():
     assert "Network.getResponseBody" in collector
     assert 'session.send("Page.reload"' not in collector
     assert "response.body()" not in collector
+    assert "wait_for_timeout" not in collector
+    assert "request.response()" not in collector
     listen = (ROOT / "experiments" / "onwin_vps" / "listen.py").read_text(encoding="utf-8")
     assert "getResponseBody" not in listen
     assert "page.goto" not in listen
