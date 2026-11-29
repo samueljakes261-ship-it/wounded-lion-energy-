@@ -2317,6 +2317,7 @@ def _write_status(
         _kolay90_live_worker._thread if _kolay90_live_worker else None
     )
     from parsers.kolay90_prematch.live_snapshot import (
+        dashboard_max_age_seconds as kolay_live_dashboard_max_age,
         dashboard_receipt as kolay_live_receipt,
         max_age_seconds as kolay_live_max_age,
     )
@@ -2327,6 +2328,7 @@ def _write_status(
         kolay_live_from_pc = None
     kolay_live_limit = kolay_live_max_age()
     if kolay_live_from_pc is not None:
+        kolay_live_limit = max(kolay_live_limit, kolay_live_dashboard_max_age())
         # Prematch already follows the PC snapshot. Live was still the
         # VPS Chrome worker, which stays degraded because login is on
         # the PC. A fresh live post is the collector this card shows.

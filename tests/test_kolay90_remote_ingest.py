@@ -250,6 +250,11 @@ def test_fresh_pc_snapshot_overrides_a_degraded_vps_worker(
     kolay = status["collectors"]["kolay90_prematch"]
     assert kolay["collectorStatus"] == "RUNNING"
     assert kolay["rawStatus"] == "running"
+    live = status["collectors"]["kolay90"]
+    assert live["collectorStatus"] == "RUNNING"
+    assert live["recordsCollected"] == 0
+    stored = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    assert stored["count"] == 1
 
 
 def test_live_post_marks_the_degraded_live_card_running(snapshot_file, monkeypatch, tmp_path):
@@ -291,6 +296,9 @@ def test_live_post_marks_the_degraded_live_card_running(snapshot_file, monkeypat
     assert live_feed(NOW + timedelta(seconds=1))["matches"] == []
     assert live_feed(NOW + timedelta(seconds=40))["matches"] == []
     assert live_feed(NOW + timedelta(seconds=120)) is None
+    from parsers.kolay90_prematch.live_snapshot import dashboard_receipt
+
+    assert dashboard_receipt(NOW + timedelta(seconds=120)) is not None
 
     class _Worker:
         def __init__(self):

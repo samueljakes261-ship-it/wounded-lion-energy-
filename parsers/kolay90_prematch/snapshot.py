@@ -185,9 +185,25 @@ def _confirmed_rows(parsed: list, now: datetime) -> list:
 def _store_live_rows(rows, now: datetime) -> dict | None:
     if not isinstance(rows, list):
         return None
-    from parsers.kolay90_prematch.live_snapshot import store_live_board
+    try:
+        from parsers.kolay90_prematch.live_snapshot import store_live_board
 
-    return store_live_board(rows, now)
+        return store_live_board(rows, now, drop_invalid=True)
+    except Exception:
+        return None
+
+
+def _with_live_session(result: dict, now: datetime, live_result: dict | None) -> dict:
+    """A prematch accept already proves the PC session. Do not leave live on the VPS worker."""
+    if not result.get("accepted") or live_result is not None:
+        return result
+    try:
+        from parsers.kolay90_prematch.live_snapshot import note_pc_session
+
+        note_pc_session(now)
+    except Exception:
+        return result
+    return result
 
 
 def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None = None) -> dict:
@@ -244,7 +260,7 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
                 "collected_at": result.get("collected_at"),
                 "live_count": live_result["count"],
             }
-        return result
+        return _with_live_session(result, current_time, live_result)
     newest = max(match.collected_at for match in parsed)
     previous_odds = _parse_time((previous or {}).get("odds_at")) or _parse_time(
         (previous or {}).get("collected_at")
@@ -271,7 +287,7 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
         result = {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
     if live_result is not None:
         result["live_count"] = live_result["count"]
-    return result
+    return _with_live_session(result, current_time, live_result)
 
 
 def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:

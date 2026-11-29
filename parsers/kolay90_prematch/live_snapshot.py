@@ -26,17 +26,28 @@ class IngestRejected(Exception):
 
 
 def max_age_seconds() -> float:
-    """How long an accepted live post stays on the dashboard.
+    """How long accepted live prices may enter the matcher.
 
-    The PC polls through a logged-in Chrome tab, not every few seconds
-    like the other live workers. The global 30s odds bar was marking
-    this card degraded between successful posts.
+    The dashboard uses a longer window. This one only decides whether
+    the prices themselves are still usable.
     """
     try:
         value = float(os.getenv("KOLAY90_LIVE_MAX_AGE_SECONDS", "90"))
     except ValueError:
         value = 90.0
     return value if value > 0 else 90.0
+
+
+def dashboard_max_age_seconds() -> float:
+    """How long the live card stays running after the PC posts.
+
+    Prematch already stays running for this long. The live card was
+    falling back to the VPS Chrome worker after 90 seconds, which is
+    why it stayed degraded while prematch stayed running.
+    """
+    from prematch.pipeline import PREMATCH_MAX_ODDS_AGE_SECONDS
+
+    return float(PREMATCH_MAX_ODDS_AGE_SECONDS)
 
 
 def snapshot_path() -> Path:
@@ -156,22 +167,55 @@ def _authorized(header: str) -> bool:
     return hmac.compare_digest(offered.encode("utf-8"), expected.encode("utf-8"))
 
 
-def store_live_board(rows: list, now: datetime) -> dict:
+def store_live_board(rows: list, now: datetime, *, drop_invalid: bool = False) -> dict:
     """Store an authenticated live board. An empty list still refreshes the card."""
     if not isinstance(rows, list):
         raise IngestRejected(400, "matches must be a list")
     if len(rows) > 20000:
         raise IngestRejected(413, "too many matches")
-    parsed = [match_from_payload(row, now) for row in rows]
+    parsed = []
+    for row in rows:
+        try:
+            parsed.append(match_from_payload(row, now))
+        except IngestRejected:
+            if not drop_invalid:
+                raise
+    stamped = _iso(now)
     stored = {
-        "collected_at": _iso(now),
-        "received_at": _iso(now),
+        "collected_at": stamped,
+        "odds_at": stamped,
+        "received_at": stamped,
         "auth_phase": "AUTHENTICATED",
         "count": len(parsed),
         "matches": [match_to_payload(match) for match in parsed],
     }
     _write(stored)
     return {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
+
+
+def note_pc_session(now: datetime) -> None:
+    """The working prematch post is the same PC login. Keep the live card on it.
+
+    This does not replace live prices. It only moves the receipt the
+    dashboard reads, so the VPS Chrome worker cannot paint the card
+    degraded between posts.
+    """
+    payload = _read()
+    stamped = _iso(now)
+    if payload and payload.get("auth_phase") == "AUTHENTICATED":
+        updated = dict(payload)
+        updated["received_at"] = stamped
+        _write(updated)
+        return
+    _write(
+        {
+            "collected_at": stamped,
+            "received_at": stamped,
+            "auth_phase": "AUTHENTICATED",
+            "count": 0,
+            "matches": [],
+        }
+    )
 
 
 def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None = None) -> dict:
@@ -195,7 +239,7 @@ def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
     if not payload or payload.get("auth_phase") != "AUTHENTICATED":
         return None
     current_time = now or datetime.now(timezone.utc)
-    collected = _parse_time(payload.get("received_at")) or _parse_time(payload.get("collected_at"))
+    collected = _parse_time(payload.get("odds_at")) or _parse_time(payload.get("collected_at"))
     if collected is None:
         return None
     age = (current_time - collected).total_seconds()
@@ -217,7 +261,7 @@ def dashboard_receipt(now: datetime | None = None) -> dict | None:
     if stamp is None:
         return None
     age = (current_time - stamp).total_seconds()
-    if age < -30 or age > max_age_seconds():
+    if age < -30 or age > dashboard_max_age_seconds():
         return None
     try:
         count = int(payload.get("count") or 0)
