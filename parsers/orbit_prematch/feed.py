@@ -99,7 +99,7 @@ class OrbitPrematchFeed:
         skipped = 0
         for market in markets:
             market = normalize_prematch_market(market)
-            market_id = market.get("marketId")
+            market_id = str(market.get("marketId") or "")
             if not market_id:
                 skipped += 1
                 continue
@@ -132,16 +132,21 @@ class OrbitPrematchFeed:
         print("[ORBIT PREMATCH] connecting websocket while fetching TODAY page 0...")
         ws_task = asyncio.create_task(self.client.connect())
         try:
-            first_markets, first_stats = await asyncio.to_thread(
-                _fetch_tab_first_page, "TODAY"
+            first_markets, first_stats = await asyncio.wait_for(
+                asyncio.to_thread(_fetch_tab_first_page, "TODAY"),
+                timeout=40,
             )
-            await ws_task
+            await asyncio.wait_for(ws_task, timeout=20)
         except Exception:
             if not ws_task.done():
                 ws_task.cancel()
             try:
                 await ws_task
             except (asyncio.CancelledError, Exception):
+                pass
+            try:
+                await self.client.close()
+            except Exception:
                 pass
             raise
         print("[ORBIT PREMATCH] websocket connected")
@@ -288,16 +293,17 @@ class OrbitPrematchFeed:
             self.last_frame_kind = "ignored"
             return []
         self._inspect_frame(raw)
-        market_id = raw["id"]
+        market_id = str(raw["id"])
         if market_id not in self._catalogue:
             self.last_frame_kind = "ignored"
             self.stats["ws_unknown_market"] += 1
             return []
         try:
+            cache = self._runner_ladders.setdefault(market_id, {})
             parsed = OrbitParser.parse(
                 raw,
                 self._catalogue[market_id],
-                runner_cache=self._runner_ladders,
+                runner_cache=cache,
             )
             matches = _tag_prematch(OrbitAdapter.to_match_odds_both_sides(parsed))
         except (KeyError, ValueError, TypeError) as exc:

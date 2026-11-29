@@ -32,9 +32,4 @@ class OrbitPrematchWebSocketClient(OrbitWebSocketClient):
             ping_interval=None,
             ping_timeout=None,
         )
-        open_frame = await asyncio.wait_for(self.ws.recv(), timeout=10)
-        if open_frame != "o":
-            raise ConnectionError(
-                f"Expected SockJS open frame 'o', got: {open_frame!r}"
-            )
-        print("[ORBIT] Websocket connected")
+        await self._confirm_open()

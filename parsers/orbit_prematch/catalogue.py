@@ -89,4 +89,13 @@ def normalize_prematch_market(market):
         market["eventType"] = event_type
     market.setdefault("marketStartTime", event.get("openDate") or 0)
     market.setdefault("totalMatched", 0)
+    if not market.get("marketName"):
+        description = market.get("description") if isinstance(market.get("description"), dict) else {}
+        market["marketName"] = (
+            description.get("marketName")
+            or market.get("name")
+            or "Match Odds"
+        )
+    if market.get("marketId") is not None:
+        market["marketId"] = str(market["marketId"])
     return market

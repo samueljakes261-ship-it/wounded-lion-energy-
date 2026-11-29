@@ -104,6 +104,9 @@ async def open_orbit_websocket(url, *, ping_interval, ping_timeout):
 class OrbitWebSocketClient:
     def __init__(self):
         self.ws = None
+        self._inbound: asyncio.Queue = asyncio.Queue()
+        self._reader: asyncio.Task | None = None
+        self._reader_closed = False
 
     async def connect(self):
         url = _fresh_sockjs_path()
@@ -115,18 +118,39 @@ class OrbitWebSocketClient:
             ping_interval=20,
             ping_timeout=20,
         )
+        await self._confirm_open()
 
-        # SockJS opening frame ("o") confirms the transport is actually
-        # live before we report success -- otherwise a caller could
-        # start subscribing on a socket that never really opened.
+    async def _confirm_open(self):
+        """Read the SockJS open frame, then keep reading in the background.
+
+        Subscribing every market before the first recv filled the TCP
+        window. send() then waited forever, and both workers stayed on
+        the dashboard's STARTING badge because no price was ever published.
+        """
         open_frame = await asyncio.wait_for(self.ws.recv(), timeout=10)
-
         if open_frame != "o":
             raise ConnectionError(
                 f"Expected SockJS open frame 'o', got: {open_frame!r}"
             )
-
+        self._reader_closed = False
+        self._start_reader()
         print("[ORBIT] Websocket connected")
+
+    def _start_reader(self):
+        if self._reader is not None and not self._reader.done():
+            return
+        self._reader = asyncio.create_task(self._read_loop(), name="orbit-ws-reader")
+
+    async def _read_loop(self):
+        try:
+            while self.ws is not None and not self._reader_closed:
+                message = await self.ws.recv()
+                await self._inbound.put(message)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if not self._reader_closed:
+                await self._inbound.put(exc)
 
     async def subscribe(self, market_id: str, event_id: str):
         payload = json.dumps(
@@ -143,11 +167,13 @@ class OrbitWebSocketClient:
             ]
         )
 
-        await self.ws.send(payload)
+        await asyncio.wait_for(self.ws.send(payload), timeout=10)
 
     async def receive(self):
         while True:
-            message = await self.ws.recv()
+            message = await self._inbound.get()
+            if isinstance(message, Exception):
+                raise message
 
             # SockJS open frame
             if message == "o":
@@ -195,6 +221,15 @@ class OrbitWebSocketClient:
                 print("[ORBIT] Unknown websocket frame (ignored)")
 
     async def close(self):
+        self._reader_closed = True
+        reader = self._reader
+        self._reader = None
+        if reader is not None:
+            reader.cancel()
+            try:
+                await reader
+            except (asyncio.CancelledError, Exception):
+                pass
         if self.ws:
             await self.ws.close()
             self.ws = None

@@ -243,3 +243,34 @@ async def test_catalogue_refresh_failure_does_not_close_socket(monkeypatch):
     matches = await feed.receive_next()
     assert feed.last_frame_kind == "heartbeat"
     assert matches == []
+
+
+@pytest.mark.anyio
+async def test_socket_reader_keeps_frames_while_subscribing():
+    from parsers.orbit.client import OrbitWebSocketClient
+
+    class FakeWS:
+        def __init__(self):
+            self.incoming = asyncio.Queue()
+            self.sent = []
+
+        async def recv(self):
+            return await self.incoming.get()
+
+        async def send(self, payload):
+            self.sent.append(payload)
+
+        async def close(self):
+            await self.incoming.put(ConnectionError("closed"))
+
+    client = OrbitWebSocketClient()
+    socket = FakeWS()
+    client.ws = socket
+    await socket.incoming.put("o")
+    await client._confirm_open()
+    await socket.incoming.put("h")
+    await client.subscribe("1.1", "9")
+    frame = await asyncio.wait_for(client.receive(), timeout=1)
+    assert is_orbit_heartbeat(frame)
+    assert socket.sent
+    await client.close()

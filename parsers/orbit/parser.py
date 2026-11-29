@@ -4,6 +4,16 @@ from .models import MarketOdds
 from .models import RunnerOdds
 
 
+def _selection_key(value):
+    """Catalogue ids and websocket ids are not always the same JSON type."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+        return text
+    return value
+
+
 class OrbitParser:
 
     @staticmethod
@@ -50,13 +60,13 @@ class OrbitParser:
 
         for runner in data.get("rc", []):
 
-            live[runner["id"]] = runner
+            live[_selection_key(runner["id"])] = runner
 
         ordered = []
 
         for runner in catalogue["runners"]:
 
-            sid = runner["selectionId"]
+            sid = _selection_key(runner["selectionId"])
 
             rc = live.get(sid)
 

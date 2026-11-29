@@ -217,14 +217,21 @@ class OrbitFeed:
         print("[ORBIT] Fetching first live catalogue page...")
         ws_task = asyncio.create_task(self.client.connect())
         try:
-            markets, last_page = await asyncio.to_thread(fetch_live_page, 0)
-            await ws_task
+            markets, last_page = await asyncio.wait_for(
+                asyncio.to_thread(fetch_live_page, 0),
+                timeout=25,
+            )
+            await asyncio.wait_for(ws_task, timeout=20)
         except Exception:
             if not ws_task.done():
                 ws_task.cancel()
             try:
                 await ws_task
             except (asyncio.CancelledError, Exception):
+                pass
+            try:
+                await self.client.close()
+            except Exception:
                 pass
             raise
         print("[ORBIT] Page ready")
@@ -406,7 +413,7 @@ class OrbitFeed:
             self.last_frame_kind = "ignored"
             return []
 
-        market_id = raw["id"]
+        market_id = str(raw["id"])
 
         if market_id not in self._catalogue:
             self.last_frame_kind = "ignored"
