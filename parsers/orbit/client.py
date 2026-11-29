@@ -47,6 +47,72 @@ def is_orbit_heartbeat(frame) -> bool:
     return isinstance(frame, dict) and frame.get("__orbit_internal__") == "heartbeat"
 
 
+def _coerce_market(item):
+    if not isinstance(item, dict):
+        return None
+    if "id" not in item and item.get("marketId") not in (None, ""):
+        item = dict(item)
+        item["id"] = item["marketId"]
+    return item
+
+
+def decode_wire_message(message):
+    """Turn one SockJS frame into logical messages.
+
+    A price update often arrives as a JSON list, or as several markets
+    inside one ``a[...]`` frame. Reading only the first element dropped
+    the prices, so the workers never published and the dashboard stayed
+    on STARTING.
+    """
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", "replace")
+    if not isinstance(message, str):
+        return []
+    if message == "o":
+        return []
+    if message == "h":
+        return [ORBIT_HEARTBEAT]
+    if message.startswith("c"):
+        return [None]
+
+    payloads = []
+    if message.startswith("a"):
+        try:
+            outer = json.loads(message[1:])
+        except ValueError:
+            return []
+        if not isinstance(outer, list):
+            outer = [outer]
+        for item in outer:
+            payloads.extend(_payload_messages(item))
+        return payloads
+    try:
+        return _payload_messages(json.loads(message))
+    except ValueError:
+        return []
+
+
+def _payload_messages(item):
+    if isinstance(item, str):
+        try:
+            item = json.loads(item)
+        except ValueError:
+            return []
+    if isinstance(item, list):
+        messages = []
+        for part in item:
+            messages.extend(_payload_messages(part))
+        return messages
+    if isinstance(item, dict) and isinstance(item.get("mc"), list):
+        return [
+            market
+            for change in item["mc"]
+            if (market := _coerce_market(change)) is not None
+        ]
+    market = _coerce_market(item)
+    return [market] if market is not None else []
+
+
 _WS_HEADERS = {
     "Origin": "https://www.orbitxch.com",
     "Cookie": ORBIT_COOKIES,
@@ -105,6 +171,7 @@ class OrbitWebSocketClient:
     def __init__(self):
         self.ws = None
         self._inbound: asyncio.Queue = asyncio.Queue()
+        self._pending: list = []
         self._reader: asyncio.Task | None = None
         self._reader_closed = False
 
@@ -158,8 +225,8 @@ class OrbitWebSocketClient:
                 json.dumps(
                     [
                         {
-                            "marketId": market_id,
-                            "eventId": event_id,
+                            "marketId": str(market_id),
+                            "eventId": str(event_id),
                             "applicationType": "WEB",
                         }
                     ]
@@ -171,54 +238,18 @@ class OrbitWebSocketClient:
 
     async def receive(self):
         while True:
+            if self._pending:
+                return self._pending.pop(0)
             message = await self._inbound.get()
             if isinstance(message, Exception):
                 raise message
-
-            # SockJS open frame
-            if message == "o":
+            decoded = decode_wire_message(message)
+            if not decoded:
                 continue
-
-            # SockJS heartbeat -- connection is alive. Must surface
-            # this to the feed: swallowing it here made
-            # asyncio.wait_for(receive(), 30s) raise TimeoutError on
-            # a perfectly healthy socket whenever prices were quiet,
-            # which tore down and resubscribed every live market.
-            if message == "h":
-                return ORBIT_HEARTBEAT
-
-            # SockJS close frame
-            if message.startswith("c"):
+            if decoded[0] is None:
                 print(f"[ORBIT] Socket closed by server: {message}")
-                return None
-
-            # SockJS message frame
-            if message.startswith("a"):
-                try:
-                    outer = json.loads(message[1:])
-
-                    if not outer:
-                        continue
-
-                    inner = outer[0]
-
-                    if isinstance(inner, str):
-                        return json.loads(inner)
-
-                    return inner
-
-                except Exception as e:
-                    print(
-                        f"[ORBIT] Failed to decode frame "
-                        f"({type(e).__name__}: {e})"
-                    )
-                    continue
-
-            # Sometimes Orbit sends raw JSON directly
-            try:
-                return json.loads(message)
-            except Exception:
-                print("[ORBIT] Unknown websocket frame (ignored)")
+            self._pending.extend(decoded[1:])
+            return decoded[0]
 
     async def close(self):
         self._reader_closed = True

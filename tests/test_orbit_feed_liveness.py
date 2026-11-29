@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from parsers.orbit.client import ORBIT_HEARTBEAT, is_orbit_heartbeat
+from parsers.orbit.client import ORBIT_HEARTBEAT, decode_wire_message, is_orbit_heartbeat
 from parsers.orbit.feed import OrbitFeed
 
 
@@ -243,6 +243,19 @@ async def test_catalogue_refresh_failure_does_not_close_socket(monkeypatch):
     matches = await feed.receive_next()
     assert feed.last_frame_kind == "heartbeat"
     assert matches == []
+
+
+def test_batched_sockjs_prices_are_all_returned():
+    import json
+
+    batch = json.dumps([{"id": "1.1", "rc": []}, {"marketId": "1.2", "rc": []}])
+    wire = "a" + json.dumps([batch])
+    messages = decode_wire_message(wire)
+    assert [item["id"] for item in messages] == ["1.1", "1.2"]
+
+    wrapped = "a" + json.dumps([json.dumps({"mc": [{"id": "1.9", "rc": []}]})])
+    assert decode_wire_message(wrapped)[0]["id"] == "1.9"
+    assert decode_wire_message("h") == [ORBIT_HEARTBEAT]
 
 
 @pytest.mark.anyio

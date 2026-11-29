@@ -40,16 +40,29 @@ class OrbitAdapter:
         return best["odds"]
 
     @staticmethod
+    def _compact_name(name):
+        return "".join(ch for ch in (name or "").casefold() if ch.isalnum())
+
+    @staticmethod
     def _find_by_team_name(runners, team_name):
-        if not team_name:
+        target = OrbitAdapter._compact_name(team_name)
+        if not target:
             return None
-
-        target = team_name.strip().lower()
-
-        for runner in runners:
-            if runner.name and runner.name.strip().lower() == target:
-                return runner
-
+        exact = [
+            runner for runner in runners
+            if OrbitAdapter._compact_name(runner.name) == target
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        contained = [
+            runner for runner in runners
+            if runner.name and (
+                (compact := OrbitAdapter._compact_name(runner.name))
+                and (compact in target or target in compact)
+            )
+        ]
+        if len(contained) == 1:
+            return contained[0]
         return None
 
     @staticmethod
