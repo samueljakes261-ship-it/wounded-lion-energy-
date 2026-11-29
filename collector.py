@@ -16,8 +16,7 @@ from engine.collector_health import (
     RECOVER_AFTER_CONSECUTIVE_SUCCESSES,
     is_connection_dead_error,
 )
-from engine.match_finder import quotes_for_cross_book_groups
-from kenyan.matcher import KenyanMatchFinder
+from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
 from engine.best_odds_selector import BestOddsSelector, NoBackableOddsError
 from engine.arbitrage_detector import ArbitrageDetector
 from engine.over_under import build_over_under_opportunities
@@ -1426,7 +1425,7 @@ async def collect_opportunities(bankroll=1000):
     the background, NOT from this function's call frequency.
     """
 
-    finder = KenyanMatchFinder()
+    finder = MatchFinder()
     selector = BestOddsSelector()
     detector = ArbitrageDetector()
     calculator = StakeCalculator()

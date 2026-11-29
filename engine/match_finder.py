@@ -6,12 +6,12 @@ from models.matched_event import MatchedEvent
 
 
 def quotes_for_cross_book_groups(matches):
-    """Drop LAY quotes before KenyanMatchFinder groups a fixture.
+    """Drop LAY quotes before MatchFinder groups a fixture.
 
-    KenyanMatchFinder treats two listings from one bookmaker as ambiguous
-    and drops the fixture. Orbit publishes a BACK quote and a LAY quote
-    for the same event. The LAY quote stays available to the BACK-vs-LAY
-    detector, which compares it one pair at a time.
+    Orbit publishes a BACK quote and a LAY quote for the same event.
+    The 3-way grouping only needs the BACK quote. The LAY quote stays
+    available to the BACK-vs-LAY detector, which compares it one pair
+    at a time.
     """
     grouped = []
     for match in matches:

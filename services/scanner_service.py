@@ -1,5 +1,4 @@
-from engine.match_finder import quotes_for_cross_book_groups
-from kenyan.matcher import KenyanMatchFinder
+from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
 from engine.best_odds_selector import BestOddsSelector
 from engine.arbitrage_detector import ArbitrageDetector
 from engine.stake_calculator import StakeCalculator
@@ -14,7 +13,7 @@ class ScannerService:
 
     def __init__(self):
 
-        self.match_finder = KenyanMatchFinder()
+        self.match_finder = MatchFinder()
         self.best_selector = BestOddsSelector()
         self.detector = ArbitrageDetector()
         self.calculator = StakeCalculator()

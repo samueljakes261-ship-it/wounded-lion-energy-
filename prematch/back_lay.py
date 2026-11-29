@@ -6,7 +6,8 @@ Kept separate from:
 
 This detector never infers BACK/LAY from numeric prices. It only
 compares an explicit BACK leg against an explicit LAY leg after
-PrematchMatchFinder has grouped the same prematch event.
+MatchFinder has grouped the same prematch event with the 3-character
+home and away prefix.
 
 Profitability (no commission configured in this repo):
 
@@ -21,8 +22,8 @@ from models.back_lay_opportunity import (
     BackLayOpportunity,
 )
 from models.markets import arb_group_key, is_over_under_market
-from engine.match_finder import quotes_for_cross_book_groups
-from kenyan.matcher import KenyanEventMatcher, KenyanMatchFinder
+from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
+from engine.matcher import EventMatcher
 
 
 OUTCOME_FIELDS = {
@@ -80,7 +81,7 @@ def log_back_lay_decision(
 
 class PrematchBackLayDetector:
     def __init__(self):
-        self.finder = KenyanMatchFinder()
+        self.finder = MatchFinder()
 
     def find(self, matches, log=False) -> list[BackLayOpportunity]:
         events = self.finder.find(quotes_for_cross_book_groups(matches))
@@ -178,16 +179,19 @@ class PrematchBackLayDetector:
     def _attach_unique_lays(self, events, matches):
         """Attach a LAY quote only when one grouped event matches it.
 
-        KenyanEventMatcher still decides the pair. Two candidate events
-        leave the LAY unattached.
+        EventMatcher decides the pair: same sport, same feed, and the
+        first three letters of the home name and of the away name.
+        Two candidate events leave the LAY unattached.
         """
-        matcher = KenyanEventMatcher()
+        matcher = EventMatcher()
         lays = [match for match in matches if explicit_side(match) == "LAY"]
         for lay in lays:
             hits = []
             for event in events:
                 for back in event.matches:
                     if back.bookmaker == lay.bookmaker:
+                        continue
+                    if arb_group_key(back) != arb_group_key(lay):
                         continue
                     if matcher.is_same_event(back, lay):
                         hits.append(event)

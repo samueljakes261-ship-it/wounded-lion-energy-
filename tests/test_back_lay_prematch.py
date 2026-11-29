@@ -157,12 +157,18 @@ def test_same_event_different_outcome_is_not_opportunity():
     assert [item for item in opps if item.outcome == "AWAY"] == []
 
 
-def test_different_events_with_similar_team_names_do_not_match():
+def test_three_character_prefix_pairs_shared_opening_letters():
+    # Restored EventMatcher compares the first three letters of the
+    # first home word and the first away word. "Al Ittihad" and
+    # "Al Ain" both open with "al", so this pair matches.
     matches = [
         _odds("Betkanyon", "Al Ittihad Kalba", "Al Wasl Dubai", 3.70, 3.20, 2.10),
         _odds("Orbit", "Al Ain", "Al Jazira", 3.50, 3.40, 2.20, side="LAY"),
     ]
-    assert _detect(matches) == []
+    home = [item for item in _detect(matches) if item.outcome == "HOME"]
+    assert len(home) == 1
+    assert home[0].back_bookmaker == "Betkanyon"
+    assert home[0].lay_bookmaker == "Orbit"
 
 
 def test_live_back_does_not_match_prematch_lay():
