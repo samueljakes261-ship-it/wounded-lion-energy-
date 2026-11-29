@@ -154,21 +154,35 @@ def live_ingest_url() -> str:
     return urlunsplit((parts.scheme or "https", parts.netloc, "/kolay90/live", "", ""))
 
 
-def transmit(matches, url: str | None = None, allow_empty: bool = False, encode=None) -> bool:
-    """POST the current odds. Returns True only when the VPS accepts them."""
+def transmit(
+    matches,
+    url: str | None = None,
+    allow_empty: bool = False,
+    encode=None,
+    live_matches=None,
+) -> bool:
+    """POST the current odds. Returns True only when the VPS accepts them.
+
+    Live rows travel on the prematch URL as ``live_matches``. That route is
+    the one this collector already reaches. A separate live URL is not required.
+    """
     target = url or ingest_url()
     token = (os.environ.get("KOLAY90_INGEST_TOKEN") or "").strip()
     if not target or not token:
         _log("KOLAY90_INGEST_TOKEN is required")
         return False
     rows = list(matches or [])
-    if not rows and not allow_empty:
+    if not rows and live_matches is None and not allow_empty:
         return False
     encode = encode or match_to_payload
     body = {
         "auth_phase": "AUTHENTICATED",
         "matches": [encode(match) for match in rows],
     }
+    if live_matches is not None:
+        from parsers.kolay90_prematch.live_snapshot import match_to_payload as live_payload
+
+        body["live_matches"] = [live_payload(match) for match in live_matches]
     headers = {"Authorization": f"Bearer {token}"}
     delay = 2.0
     for attempt in range(1, 4):
@@ -183,11 +197,18 @@ def transmit(matches, url: str | None = None, allow_empty: bool = False, encode=
                 except ValueError:
                     payload = {}
                 if payload.get("accepted") is True:
-                    kind = "live " if "/kolay90/live" in target else ""
-                    _log(
-                        f"VPS accepted {payload.get('count')} {kind}odds "
-                        f"collected_at={payload.get('collected_at')}"
-                    )
+                    if "live_count" in payload:
+                        _log(
+                            f"VPS accepted prematch={payload.get('count')} "
+                            f"live={payload.get('live_count')} "
+                            f"collected_at={payload.get('collected_at')}"
+                        )
+                    else:
+                        kind = "live " if "/kolay90/live" in target else ""
+                        _log(
+                            f"VPS accepted {payload.get('count')} {kind}odds "
+                            f"collected_at={payload.get('collected_at')}"
+                        )
                     return True
                 _log(f"VPS kept the previous snapshot ({payload.get('reason')})")
                 return False
@@ -222,10 +243,8 @@ def main() -> int:
     live_interval = _live_interval()
     ensure_local_chrome()
     feed = Kolay90PrematchFeed()
-    from parsers.kolay90_prematch.live_snapshot import match_to_payload as live_payload
-
     _log("Waiting for you to finish Cloudflare and Kolay90 login in that Chrome window")
-    _log(f"Live odds post every {live_interval:.0f}s. Prematch stays on {poll_interval:.0f}s.")
+    _log(f"Live and prematch post together every {live_interval:.0f}s.")
     next_prematch = 0.0
     while True:
         started = time.monotonic()
@@ -245,25 +264,16 @@ def main() -> int:
             _sleep_remaining(started, AUTH_WAIT_SECONDS)
             continue
         live_matches = live.get("matches") or []
-        if transmit(
-            live_matches,
-            url=live_ingest_url(),
-            allow_empty=True,
-            encode=live_payload,
-        ):
-            _log(f"live transmitted odds={len(live_matches)}")
-        else:
-            _log("Live post was not accepted.")
-        if time.monotonic() >= next_prematch:
-            prematch_matches = live.get("prematch_matches") or []
-            if prematch_matches and transmit(prematch_matches):
-                _log(
-                    f"transmitted events={len(prematch_matches)} "
-                    f"odds={len(prematch_matches)}"
-                )
-            elif prematch_matches:
-                _log("Collection stayed local. Timestamps were not marked transmitted.")
+        due = time.monotonic() >= next_prematch
+        posting_prematch = (live.get("prematch_matches") or []) if due else []
+        if due:
             next_prematch = time.monotonic() + poll_interval
+        if transmit(posting_prematch, allow_empty=True, live_matches=live_matches):
+            _log(
+                f"transmitted prematch={len(posting_prematch)} live={len(live_matches)}"
+            )
+        else:
+            _log("Collection stayed local. Timestamps were not marked transmitted.")
         _sleep_remaining(started, live_interval)
 
 

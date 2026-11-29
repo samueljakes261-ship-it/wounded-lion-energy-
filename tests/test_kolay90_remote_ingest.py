@@ -97,7 +97,9 @@ def test_does_not_replace_a_snapshot_with_stale_or_expired_data(snapshot_file):
         "local-test-token",
         NOW,
     )
-    assert second == {"accepted": False, "reason": "not_newer"}
+    assert second["accepted"] is True
+    assert second["unchanged"] is True
+    assert second["count"] == 1
     expired = accept_remote_snapshot(
         {"auth_phase": "SESSION_EXPIRED", "matches": []},
         "local-test-token",
@@ -107,13 +109,14 @@ def test_does_not_replace_a_snapshot_with_stale_or_expired_data(snapshot_file):
     stored = json.loads(snapshot_file.read_text(encoding="utf-8"))
     assert stored["count"] == 1
     stale = _match(NOW - timedelta(seconds=901))
-    with pytest.raises(IngestRejected) as caught:
-        accept_remote_snapshot(
-            {"auth_phase": "AUTHENTICATED", "matches": [match_to_payload(stale)]},
-            "local-test-token",
-            NOW,
-        )
-    assert caught.value.reason == "stale"
+    kept = accept_remote_snapshot(
+        {"auth_phase": "AUTHENTICATED", "matches": [match_to_payload(stale)]},
+        "local-test-token",
+        NOW,
+    )
+    assert kept["accepted"] is True
+    assert kept["unchanged"] is True
+    assert kept["count"] == 1
 
 
 def test_rejects_other_bookmakers_and_live_rows(snapshot_file):
@@ -380,6 +383,57 @@ def test_dashboard_uses_accepted_posts_when_the_engine_file_says_degraded(
     assert status["collectors"]["kolay90"]["collectorStatus"] == "RUNNING"
     assert status["collectors"]["kolay90_prematch"]["collectorStatus"] == "RUNNING"
     assert status["collectors"]["orbit"]["collectorStatus"] == "RUNNING"
+
+
+def test_prematch_post_carries_live_rows_and_a_repeat_keeps_both_running(
+    snapshot_file, monkeypatch, tmp_path
+):
+    import collector
+    from parsers.kolay90_prematch.live_snapshot import match_to_payload as live_payload
+
+    current = datetime.now(timezone.utc)
+    prematch = match_to_payload(_match(collected_at=current))
+    live = live_payload(_match(collected_at=current))
+    first = accept_remote_snapshot(
+        {"auth_phase": "AUTHENTICATED", "matches": [prematch], "live_matches": [live]},
+        "local-test-token",
+        current,
+    )
+    assert first["accepted"] is True
+    assert first["count"] == 1
+    assert first["live_count"] == 1
+    repeat = accept_remote_snapshot(
+        {
+            "auth_phase": "AUTHENTICATED",
+            "matches": [prematch],
+            "live_matches": [],
+        },
+        "local-test-token",
+        current,
+    )
+    assert repeat["accepted"] is True
+    assert repeat["live_count"] == 0
+    status_file = tmp_path / "cached_status.json"
+    status_file.write_text(
+        json.dumps(
+            {
+                "collectors": {
+                    "kolay90": {"name": "Kolay90", "collectorStatus": "DEGRADED"},
+                    "kolay90_prematch": {
+                        "name": "Kolay90 Prematch",
+                        "collectorStatus": "DEGRADED",
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(collector, "STATUS_FILE", status_file)
+    status = collector.get_collector_status()
+    assert status["collectors"]["kolay90"]["collectorStatus"] == "RUNNING"
+    assert status["collectors"]["kolay90_prematch"]["collectorStatus"] == "RUNNING"
+    assert status["collectors"]["kolay90"]["recordsCollected"] == 0
+    assert status["collectors"]["kolay90_prematch"]["recordsCollected"] == 1
 
 
 def test_live_ingest_rejects_a_prematch_row(snapshot_file):

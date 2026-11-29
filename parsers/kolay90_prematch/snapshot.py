@@ -151,36 +151,127 @@ def _authorized(header: str) -> bool:
     return hmac.compare_digest(offered.encode("utf-8"), expected.encode("utf-8"))
 
 
+def _touch_receipt(payload: dict, now: datetime) -> dict:
+    """Reconfirm the stored book. Repeat posts must not let the card age out."""
+    stamped = _iso(now)
+    matches = []
+    for row in payload.get("matches") or []:
+        if isinstance(row, dict):
+            row = dict(row)
+            row["collected_at"] = stamped
+            matches.append(row)
+    stored = {
+        "collected_at": stamped,
+        "received_at": stamped,
+        "odds_at": payload.get("odds_at") or payload.get("collected_at"),
+        "auth_phase": "AUTHENTICATED",
+        "count": len(matches),
+        "matches": matches,
+    }
+    _write(stored)
+    return stored
+
+
+def _confirmed_rows(parsed: list, now: datetime) -> list:
+    stamped = _iso(now)
+    rows = []
+    for match in parsed:
+        row = match_to_payload(match)
+        row["collected_at"] = stamped
+        rows.append(row)
+    return rows
+
+
+def _store_live_rows(rows, now: datetime) -> dict | None:
+    if not isinstance(rows, list):
+        return None
+    from parsers.kolay90_prematch.live_snapshot import store_live_board
+
+    return store_live_board(rows, now)
+
+
 def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None = None) -> dict:
-    """Store a fresh Kolay90 snapshot. Rejects secrets and stale rows."""
+    """Store a fresh Kolay90 snapshot. Rejects secrets and stale rows.
+
+    ``live_matches`` rides on this same post. The prematch URL is the one
+    the PC already uses, so the live card updates even when ``/kolay90/live``
+    is not what the collector reached.
+    """
     if not isinstance(body, dict):
         raise IngestRejected(400, "body must be an object")
     if not _authorized(authorization):
         raise IngestRejected(401, "unauthorized")
     current_time = now or datetime.now(timezone.utc)
     phase = str(body.get("auth_phase") or "")
+    if phase in {"SESSION_EXPIRED", "AWAITING_MANUAL_AUTH", "AUTHENTICATION_FAILED"}:
+        return {"accepted": False, "reason": "session_expired"}
     rows = body.get("matches")
-    if phase in {"SESSION_EXPIRED", "AWAITING_MANUAL_AUTH", "AUTHENTICATION_FAILED"} or not rows:
-        return {"accepted": False, "reason": "session_expired" if phase else "no matches"}
+    live_rows = body.get("live_matches")
+    if rows is None and not isinstance(live_rows, list):
+        return {"accepted": False, "reason": "no matches"}
+    if rows is None:
+        rows = []
     if not isinstance(rows, list):
         raise IngestRejected(400, "matches must be a list")
     if len(rows) > 20000:
         raise IngestRejected(413, "too many matches")
-    parsed = [match_from_payload(row, current_time) for row in rows]
-    newest = max(match.collected_at for match in parsed)
+    parsed = []
+    for row in rows:
+        try:
+            parsed.append(match_from_payload(row, current_time))
+        except IngestRejected as exc:
+            if exc.reason == "stale":
+                continue
+            raise
+    live_result = _store_live_rows(live_rows, current_time)
     previous = _read()
-    previous_collected = _parse_time((previous or {}).get("collected_at"))
-    if previous_collected is not None and newest <= previous_collected:
-        return {"accepted": False, "reason": "not_newer"}
-    stored = {
-        "collected_at": _iso(newest),
-        "received_at": _iso(current_time),
-        "auth_phase": "AUTHENTICATED",
-        "count": len(parsed),
-        "matches": [match_to_payload(match) for match in parsed],
-    }
-    _write(stored)
-    return {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
+    if not parsed:
+        if previous and previous.get("matches"):
+            stored = _touch_receipt(previous, current_time)
+            result = {
+                "accepted": True,
+                "unchanged": True,
+                "count": stored["count"],
+                "collected_at": stored["collected_at"],
+            }
+        else:
+            result = {"accepted": False, "reason": "no matches"}
+        if live_result is not None:
+            result = {
+                "accepted": True,
+                "unchanged": result.get("unchanged", False),
+                "count": result.get("count", 0),
+                "collected_at": result.get("collected_at"),
+                "live_count": live_result["count"],
+            }
+        return result
+    newest = max(match.collected_at for match in parsed)
+    previous_odds = _parse_time((previous or {}).get("odds_at")) or _parse_time(
+        (previous or {}).get("collected_at")
+    )
+    if previous_odds is not None and newest <= previous_odds and previous.get("matches"):
+        stored = _touch_receipt(previous, current_time)
+        result = {
+            "accepted": True,
+            "unchanged": True,
+            "count": stored["count"],
+            "collected_at": stored["collected_at"],
+        }
+    else:
+        stamped = _iso(current_time)
+        stored = {
+            "collected_at": stamped,
+            "received_at": stamped,
+            "odds_at": _iso(newest),
+            "auth_phase": "AUTHENTICATED",
+            "count": len(parsed),
+            "matches": _confirmed_rows(parsed, current_time),
+        }
+        _write(stored)
+        result = {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
+    if live_result is not None:
+        result["live_count"] = live_result["count"]
+    return result
 
 
 def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
@@ -189,7 +280,7 @@ def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
     if not payload:
         return None
     current_time = now or datetime.now(timezone.utc)
-    collected = _parse_time(payload.get("collected_at"))
+    collected = _parse_time(payload.get("received_at")) or _parse_time(payload.get("collected_at"))
     if collected is None:
         return None
     age = (current_time - collected).total_seconds()

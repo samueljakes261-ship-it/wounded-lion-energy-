@@ -156,6 +156,24 @@ def _authorized(header: str) -> bool:
     return hmac.compare_digest(offered.encode("utf-8"), expected.encode("utf-8"))
 
 
+def store_live_board(rows: list, now: datetime) -> dict:
+    """Store an authenticated live board. An empty list still refreshes the card."""
+    if not isinstance(rows, list):
+        raise IngestRejected(400, "matches must be a list")
+    if len(rows) > 20000:
+        raise IngestRejected(413, "too many matches")
+    parsed = [match_from_payload(row, now) for row in rows]
+    stored = {
+        "collected_at": _iso(now),
+        "received_at": _iso(now),
+        "auth_phase": "AUTHENTICATED",
+        "count": len(parsed),
+        "matches": [match_to_payload(match) for match in parsed],
+    }
+    _write(stored)
+    return {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
+
+
 def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None = None) -> dict:
     """Store live rows, or an authenticated empty board, from the PC."""
     if not isinstance(body, dict):
@@ -169,24 +187,7 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
     rows = body.get("matches")
     if rows is None:
         return {"accepted": False, "reason": "no matches"}
-    if not isinstance(rows, list):
-        raise IngestRejected(400, "matches must be a list")
-    if len(rows) > 20000:
-        raise IngestRejected(413, "too many matches")
-    parsed = [match_from_payload(row, current_time) for row in rows]
-    previous = _read()
-    previous_collected = _parse_time((previous or {}).get("collected_at"))
-    if previous_collected is not None and current_time <= previous_collected:
-        return {"accepted": False, "reason": "not_newer"}
-    stored = {
-        "collected_at": _iso(current_time),
-        "received_at": _iso(current_time),
-        "auth_phase": "AUTHENTICATED",
-        "count": len(parsed),
-        "matches": [match_to_payload(match) for match in parsed],
-    }
-    _write(stored)
-    return {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
+    return store_live_board(rows, current_time)
 
 
 def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
