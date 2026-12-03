@@ -15,7 +15,7 @@ import struct
 import time
 from urllib.parse import urlparse
 
-from parsers.onwin.local_collector import feed_kind
+from parsers.onwin.local_collector import feed_kind, sports_bodies
 
 
 def lane_for_target(url: str) -> str:
@@ -118,6 +118,7 @@ class CdpFrameFeed:
         self._bodies: dict[int, dict] = {}
         self._fragments: list[bytes] = []
         self._fragment_opcode = 1
+        self._socket_buffers: dict[str, str] = {}
 
     def connect(self, ws_url: str) -> None:
         parsed = urlparse(ws_url)
@@ -226,6 +227,8 @@ class CdpFrameFeed:
             self._response(params, parent if isinstance(parent, str) else "")
         elif method == "Network.loadingFinished":
             self._finished(params, parent if isinstance(parent, str) else "")
+        elif method == "Network.webSocketFrameReceived":
+            self._socket_frame(params, parent if isinstance(parent, str) else "")
 
     def _assign_lane(self, session_id: str, lane: str) -> None:
         """Give a frame the sportsbook lane, including frames already attached."""
@@ -397,7 +400,54 @@ class CdpFrameFeed:
             raw = json.loads(body)
         except Exception:
             return
-        self.captures.append({"url": meta["url"], "lane": meta["lane"], "raw": raw})
+        self.captures.append({
+            "url": meta["url"],
+            "lane": meta["lane"],
+            "raw": raw,
+            "kind": meta.get("kind"),
+        })
+
+    def _socket_frame(self, params: dict, session_id: str) -> None:
+        """The sportsbook pushes the current price on its own socket.
+
+        HTTP get_main_line is the opening catalogue. The page then moves
+        the numbers over the websocket. Those frames were ignored, so the
+        dashboard kept the catalogue price.
+        """
+        response = params.get("response") or {}
+        try:
+            opcode = int(response.get("opcode") or 0)
+        except (TypeError, ValueError):
+            return
+        if opcode not in (0, 1, 2):
+            return
+        data = response.get("payloadData") or ""
+        if not isinstance(data, str) or not data:
+            return
+        if opcode == 2:
+            try:
+                data = base64.b64decode(data).decode("utf-8", "replace")
+            except Exception:
+                return
+        request_id = str(params.get("requestId") or session_id or "socket")
+        if opcode == 1 or opcode == 2:
+            text = data
+        else:
+            text = self._socket_buffers.get(request_id, "") + data
+        raw = socket_json(text)
+        if raw is None or not sports_bodies(raw):
+            if len(text) < 2_000_000:
+                self._socket_buffers[request_id] = text
+            return
+        self._socket_buffers.pop(request_id, None)
+        lane = self._lane_of(session_id) or ""
+        self.captures.append({
+            "url": "wss://onwin/sumstats.frontserver.command.get_main_line_gap.erisgaming",
+            "lane": lane,
+            "raw": raw,
+            "kind": "update",
+        })
+        self.noticed.append("wss://onwin/get_main_line_gap.erisgaming")
 
     def _consume(self) -> None:
         for fin, opcode, payload in take_frames(self.buf):
@@ -467,6 +517,33 @@ class CdpFrameFeed:
                 sock.settimeout(previous)
             except Exception:
                 pass
+
+
+def socket_json(text: str):
+    """Decode one sportsbook socket message, including a SockJS array frame."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if raw[0] == "a":
+        try:
+            items = json.loads(raw[1:])
+        except Exception:
+            items = None
+        if isinstance(items, list) and items:
+            first = items[0]
+            if isinstance(first, str):
+                try:
+                    return json.loads(first)
+                except Exception:
+                    return None
+            if isinstance(first, (dict, list)):
+                return first
+    if raw[0] not in "{[":
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
 
 
 def looks_like_feed_url(url: str) -> bool:

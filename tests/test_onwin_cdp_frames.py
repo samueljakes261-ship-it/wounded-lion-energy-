@@ -290,3 +290,29 @@ def test_blank_iframe_keeps_its_parent_lane_and_a_body_is_captured():
     assert captured[0]["lane"] == "prematch"
     assert captured[0]["raw"] == {"sports": {"1": {}}}
     assert url in feed.take_noticed()
+
+
+def test_a_socket_price_is_captured_as_a_gap():
+    import json
+
+    from experiments.onwin_vps.cdp_frames import socket_json
+
+    feed = CdpFrameFeed()
+    feed._session_lane["iframe"] = "prematch"
+    body = {"sports": {"football": {"categories": {}}}}
+    feed.handle_message(
+        {
+            "method": "Network.webSocketFrameReceived",
+            "sessionId": "iframe",
+            "params": {
+                "requestId": "s1",
+                "response": {"opcode": 1, "payloadData": json.dumps(body)},
+            },
+        }
+    )
+    captured = feed.take()
+    assert captured[0]["lane"] == "prematch"
+    assert captured[0]["kind"] == "update"
+    assert captured[0]["raw"] == body
+    wrapped = 'a[' + json.dumps(json.dumps(body)) + ']'
+    assert socket_json(wrapped) == body

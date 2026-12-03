@@ -29,7 +29,7 @@ from debug import odds_trace
 from models.match import MatchOdds
 from parsers.onwin.parser import (
     FOOTBALL_SPORT_ID,
-    extract_1x2_market,
+    extract_1x2_present,
     extract_event_diff,
     extract_ou_2_5,
 )
@@ -342,7 +342,7 @@ class OnwinState:
         home_odds = draw_odds = away_odds = None
         home_updated_at = draw_updated_at = away_updated_at = None
 
-        market = extract_1x2_market(event)
+        market = extract_1x2_present(event)
 
         ou_line = ou_over = ou_under = ou_updated_at = None
         totals = extract_ou_2_5(event)
@@ -350,26 +350,29 @@ class OnwinState:
             ou_line, ou_over, ou_under, ou_updated_at = totals
 
         if market is not None:
-            home_odds, draw_odds, away_odds, updated_at = market
-            home_updated_at = updated_at.get("p1")
-            draw_updated_at = updated_at.get("draw")
-            away_updated_at = updated_at.get("p2")
+            if "p1" in market:
+                home_odds, home_updated_at = market["p1"]
+            if "draw" in market:
+                draw_odds, draw_updated_at = market["draw"]
+            if "p2" in market:
+                away_odds, away_updated_at = market["p2"]
 
             # OnWin's "coefficient" field is already a JSON number, not
             # a string -- float() below is a no-op for precision, so
             # RAW and PARSED are traced as the same value (unlike
             # BetKanyon, there's no separate raw-string stage here).
-            odds_trace.record(
-                "PARSED",
-                "OnWin",
-                event_fields["home_team"],
-                event_fields["away_team"],
-                "1X2",
-                None,
-                home_odds,
-                draw_odds,
-                away_odds,
-            )
+            if None not in (home_odds, draw_odds, away_odds):
+                odds_trace.record(
+                    "PARSED",
+                    "OnWin",
+                    event_fields["home_team"],
+                    event_fields["away_team"],
+                    "1X2",
+                    None,
+                    home_odds,
+                    draw_odds,
+                    away_odds,
+                )
 
         return OnwinEventState(
             event_id=event_id,

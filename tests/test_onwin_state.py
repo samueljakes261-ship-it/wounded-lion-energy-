@@ -760,6 +760,20 @@ def test_a_gap_that_arrives_before_the_catalogue_is_kept():
     assert book[0].home_odds == 1.95
 
 
+def test_a_partial_outcome_updates_only_that_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    patch = make_event(odds=(1.95, 3.40, 4.50, 2000))
+    outcomes = patch["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]
+    del outcomes["outcome::draw"]
+    del outcomes["outcome::p2"]
+    state.apply_update(make_payload({"e1": patch}, versions=[2]))
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.95
+    assert row.draw_odds == 3.40
+    assert row.away_odds == 4.50
+
+
 def test_prematch_catalogue_matches_the_parser_coefficients():
     from parsers.onwin_prematch.parser import parse_prematch
 

@@ -905,6 +905,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                                 item["url"],
                                 item["raw"],
                                 item.get("lane") or "",
+                                item.get("kind"),
                             )
                         except Exception as exc:
                             book.last_error = type(exc).__name__

@@ -148,6 +148,48 @@ def extract_1x2_market(event: dict):
     )
 
 
+def extract_1x2_present(event: dict) -> dict | None:
+    """Whichever 1X2 prices this body actually carries.
+
+    A gap or socket frame often includes only the outcome that just
+    moved. Requiring all three threw that price away and left the
+    catalogue number in place.
+    """
+    scopes = event.get("scopes") or {}
+    if not isinstance(scopes, dict):
+        return None
+    normal_time = scopes.get(ONWIN_1X2_SCOPE) or {}
+    if not isinstance(normal_time, dict):
+        return None
+    markets = normal_time.get("markets") or {}
+    if not isinstance(markets, dict):
+        return None
+    match_1x2 = markets.get(ONWIN_1X2_MARKET)
+    if not isinstance(match_1x2, dict):
+        return None
+    outcomes = match_1x2.get("outcomes") or {}
+    if not isinstance(outcomes, dict):
+        return None
+    found = {}
+    for key, name in (
+        ("outcome::p1", "p1"),
+        ("outcome::draw", "draw"),
+        ("outcome::p2", "p2"),
+    ):
+        outcome = outcomes.get(key)
+        if not isinstance(outcome, dict):
+            continue
+        raw = outcome.get("coefficient")
+        if raw is None:
+            continue
+        try:
+            price = float(raw)
+        except (TypeError, ValueError):
+            continue
+        found[name] = (price, outcome.get("updatedAt"))
+    return found or None
+
+
 class OnWinParser:
     """
     Parses live football 1X2 markets from an OnWin main-line JSON payload.
