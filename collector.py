@@ -969,7 +969,7 @@ async def _ensure_workers_alive():
     if _betkanyon_worker is not None and not _worker_alive(_betkanyon_worker._thread):
         await _restart_worker("betkanyon", stop_betkanyon_worker, _get_betkanyon_worker)
 
-    if _orbit_worker is not None and not _worker_alive(_orbit_worker._task):
+    if _orbit_worker is not None and not _worker_alive(_orbit_runtime(_orbit_worker)):
         await _restart_worker("orbit", stop_orbit_worker, _get_orbit_worker)
 
     if (
@@ -984,7 +984,7 @@ async def _ensure_workers_alive():
 
     if (
         _orbit_prematch_worker is not None
-        and not _worker_alive(_orbit_prematch_worker._task)
+        and not _worker_alive(_orbit_runtime(_orbit_prematch_worker))
     ):
         await _restart_worker(
             "orbit_prematch",
@@ -2083,6 +2083,20 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
     )
 
 
+def _orbit_runtime(worker):
+    """Thread when the worker owns its loop, otherwise the legacy task.
+
+    Test doubles still expose only ``_task``. A real worker's thread is
+    the thing that is alive while its loop is blocked.
+    """
+    if worker is None:
+        return None
+    thread = getattr(worker, "_thread", None)
+    if thread is not None:
+        return thread
+    return getattr(worker, "_task", None)
+
+
 def _worker_alive(process_or_thread_or_task) -> bool:
     if process_or_thread_or_task is None:
         return False
@@ -2307,7 +2321,7 @@ def _write_status(
     betkanyon_alive = _worker_alive(
         _betkanyon_worker._thread if _betkanyon_worker else None
     )
-    orbit_alive = _worker_alive(_orbit_worker._task if _orbit_worker else None)
+    orbit_alive = _worker_alive(_orbit_runtime(_orbit_worker))
     now = now_dt.timestamp() if hasattr(now_dt, "timestamp") else time.time()
     bk_pm_status = (
         _betkanyon_prematch_worker.get_status()
@@ -2494,11 +2508,7 @@ def _write_status(
                 "Orbit Prematch",
                 orbit_pm_status.get("status"),
                 orbit_pm_age,
-                _worker_alive(
-                    _orbit_prematch_worker._task
-                    if _orbit_prematch_worker
-                    else None
-                ),
+                _worker_alive(_orbit_runtime(_orbit_prematch_worker)),
                 orbit_pm_status,
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,

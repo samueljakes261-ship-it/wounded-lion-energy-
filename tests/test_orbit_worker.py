@@ -11,6 +11,8 @@ REST/WebSocket protocol (left untouched -- see parsers/orbit/client.py).
 """
 
 import asyncio
+import threading
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -289,7 +291,10 @@ async def test_persistent_transient_receive_failures_eventually_force_reconnect(
 @pytest.mark.anyio
 async def test_worker_reconnects_after_mid_session_drop(monkeypatch):
     worker = OrbitWorker()
-    script = {"fail_receive_after": 2}
+    # The worker now runs on its own loop, so a zero-delay drop flickers
+    # through "running" faster than the test can observe. Hold each frame
+    # long enough for the recovered status to be visible.
+    script = {"fail_receive_after": 2, "call_delay": 0.05}
     monkeypatch.setattr(worker_module, "OrbitFeed", lambda: FakeOrbitFeed(script))
     monkeypatch.setattr(worker_module, "INITIAL_BACKOFF_SECONDS", 0.05)
     monkeypatch.setattr(worker_module, "MAX_BACKOFF_SECONDS", 0.05)
@@ -452,6 +457,99 @@ async def test_odds_success_resets_failure_counter(monkeypatch):
         assert status["consecutive_failures"] == 0
         assert status["failed_count"] >= 1
         assert status["reconnect_count"] == 0
+    finally:
+        await worker.stop()
+
+
+class _BlockingConnectFeed:
+    def __init__(self):
+        self.closed = False
+
+    async def connect_and_subscribe(self):
+        time.sleep(1.2)
+        return 1
+
+    async def receive_next(self):
+        await asyncio.sleep(30)
+        return []
+
+    def get_match_odds(self):
+        return []
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.mark.anyio
+async def test_blocking_connect_does_not_stall_the_caller_loop(monkeypatch):
+    """The production hang: connect blocked the engine loop, so /status froze."""
+    monkeypatch.setattr(worker_module, "OrbitFeed", _BlockingConnectFeed)
+    worker = OrbitWorker()
+    worker.start()
+    try:
+        started = time.monotonic()
+        await asyncio.sleep(0.3)
+        assert time.monotonic() - started < 1.0
+        assert worker._thread is not None and worker._thread.is_alive()
+        assert worker._thread is not threading.current_thread()
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.anyio
+async def test_stuck_connect_is_reported_instead_of_staying_starting(monkeypatch):
+    monkeypatch.setattr(worker_module, "OrbitFeed", _BlockingConnectFeed)
+    monkeypatch.setattr(worker_module, "STUCK_CONNECT_SECONDS", 0.3)
+    worker = OrbitWorker()
+    worker.start()
+    try:
+        assert await wait_until(
+            lambda: worker.get_status()["status"] == "error",
+            timeout=2.0,
+        )
+        status = worker.get_status()
+        assert status["consecutive_failures"] >= 3
+        assert "connect exceeded" in (status["error"] or "")
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.anyio
+async def test_prematch_blocking_connect_is_isolated_and_reported(monkeypatch):
+    import parsers.orbit_prematch.worker as prematch_worker
+
+    class BlockingPrematch:
+        async def connect_and_subscribe(self):
+            time.sleep(1.2)
+            return 1
+
+        async def receive_next(self):
+            await asyncio.sleep(30)
+            return []
+
+        def get_match_odds(self):
+            return []
+
+        def has_catalogue(self):
+            return False
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(prematch_worker, "OrbitPrematchFeed", BlockingPrematch)
+    monkeypatch.setattr(prematch_worker, "STUCK_CONNECT_SECONDS", 0.3)
+    worker = prematch_worker.OrbitPrematchWorker()
+    worker.start()
+    try:
+        started = time.monotonic()
+        await asyncio.sleep(0.15)
+        assert time.monotonic() - started < 1.0
+        assert worker._thread is not None and worker._thread.is_alive()
+        assert await wait_until(
+            lambda: worker.get_status()["status"] == "error",
+            timeout=2.0,
+        )
+        assert "connect exceeded" in (worker.get_status()["error"] or "")
     finally:
         await worker.stop()
 

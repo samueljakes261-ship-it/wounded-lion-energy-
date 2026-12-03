@@ -13,6 +13,7 @@ Playwright sessions.
 
 import asyncio
 import random
+import threading
 import time
 from datetime import datetime
 
@@ -24,6 +25,7 @@ from engine.collector_health import (
 )
 from parsers.orbit.feed import OrbitFeed
 from parsers.orbit.health import reconnect_delay
+from parsers.orbit.thread_loop import OrbitWorkerThread
 
 
 INITIAL_BACKOFF_SECONDS = 3
@@ -40,6 +42,10 @@ ODDS_STALE_WARN_SECONDS = 12.0
 ODDS_UNHEALTHY_SECONDS = 30.0
 HEALTH_LOG_SECONDS = 15.0
 RESUBSCRIBE_COOLDOWN_SECONDS = 20.0
+# Page fetch is 25s and the socket open is 20s. Past this, the connect
+# itself is stuck and must be reported instead of left on "connecting".
+CONNECT_BUDGET_SECONDS = 55.0
+STUCK_CONNECT_SECONDS = 70.0
 
 
 class OrbitWorker:
@@ -55,7 +61,10 @@ class OrbitWorker:
 
     def __init__(self):
         self._feed = None
+        self._service = OrbitWorkerThread("orbit-worker")
+        self._thread = None
         self._task = None
+        self._watchdog = None
         self._stop_requested = False
         self._last_health_log_at = 0.0
         self._last_stale_warn_at = 0.0
@@ -89,32 +98,54 @@ class OrbitWorker:
     # ------------------------------------------------------------------
 
     def start(self):
-        if self._task is not None and not self._task.done():
+        if self._thread is not None and self._thread.is_alive():
             return
 
         print("[ORBIT] Starting persistent session...")
 
         self._stop_requested = False
-        self._task = asyncio.create_task(self._run(), name="orbit-worker")
+        self._service.start(self._run)
+        self._thread = self._service.thread
+        self._task = self._service.task
+        self._start_watchdog()
+
+    def _start_watchdog(self):
+        if self._watchdog is not None and self._watchdog.is_alive():
+            return
+        self._watchdog = threading.Thread(
+            target=self._watch_stuck_connect,
+            name="orbit-connect-watch",
+            daemon=True,
+        )
+        self._watchdog.start()
+
+    def _watch_stuck_connect(self):
+        """A blocked handshake never reaches its own timeout.
+
+        This thread does not touch the socket. It only records that
+        connect has not returned, so the engine can publish the failure
+        instead of leaving the badge on STARTING.
+        """
+        while not self._stop_requested:
+            time.sleep(0.2)
+            state = self._state
+            if state.get("status") != "connecting":
+                continue
+            started = state.get("last_attempt_at")
+            if not started or time.time() - started < STUCK_CONNECT_SECONDS:
+                continue
+            state["error"] = (
+                f"connect exceeded {STUCK_CONNECT_SECONDS:.0f}s without a session"
+            )
+            state["consecutive_failures"] = max(
+                int(state.get("consecutive_failures") or 0),
+                DEGRADE_AFTER_CONSECUTIVE_FAILURES,
+            )
+            state["status"] = "error"
 
     async def stop(self, timeout=10):
         self._stop_requested = True
-
-        if self._task is not None:
-            self._task.cancel()
-
-            try:
-                await asyncio.wait_for(self._task, timeout=timeout)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
-
-        if self._feed is not None:
-            try:
-                await self._feed.close()
-            except Exception:
-                pass
-            self._feed = None
-
+        await self._service.stop(timeout)
         self._state["status"] = "stopped"
 
     # ------------------------------------------------------------------
@@ -143,6 +174,14 @@ class OrbitWorker:
                 f"[ORBIT] Worker task crashed "
                 f"({type(exc).__name__}: {exc}). Supervisor will restart it."
             )
+        finally:
+            feed = self._feed
+            self._feed = None
+            if feed is not None:
+                try:
+                    await feed.close()
+                except Exception:
+                    pass
 
     async def _run_loop(self):
         backoff = INITIAL_BACKOFF_SECONDS
@@ -160,7 +199,15 @@ class OrbitWorker:
                     self._feed = OrbitFeed()
 
                     failure_during_connect = True
-                    market_count = await self._feed.connect_and_subscribe()
+                    try:
+                        market_count = await asyncio.wait_for(
+                            self._feed.connect_and_subscribe(),
+                            timeout=CONNECT_BUDGET_SECONDS,
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise TimeoutError(
+                            f"Orbit live connect exceeded {CONNECT_BUDGET_SECONDS:.0f}s"
+                        ) from exc
                     failure_during_connect = False
 
                     self._state["market_count"] = market_count
