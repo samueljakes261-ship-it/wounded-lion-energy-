@@ -18,6 +18,15 @@ _MIN_OU_ODDS = 1.01
 _MAX_OU_ODDS = 100.0
 
 
+def _as_price(raw):
+    """Decimal odds. A comma decimal is the same number, not a different price."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("missing price")
+    if isinstance(raw, str):
+        raw = raw.strip().replace(" ", "").replace(",", ".")
+    return float(raw)
+
+
 def extract_ou_2_5(event: dict) -> tuple[float, float, float, int | None] | None:
     """Over/Under 2.5 from the same normal_time--0 scope as 1X2.
 
@@ -43,8 +52,8 @@ def extract_ou_2_5(event: dict) -> tuple[float, float, float, int | None] | None
         if line != TARGET_OU_LINE:
             continue
         try:
-            over_price = float(over.get("coefficient"))
-            under_price = float(under.get("coefficient"))
+            over_price = _as_price(over.get("coefficient"))
+            under_price = _as_price(under.get("coefficient"))
         except (TypeError, ValueError):
             continue
         if not (
@@ -136,10 +145,17 @@ def extract_1x2_market(event: dict):
     if None in (home_odds, draw_odds, away_odds):
         return None
 
+    try:
+        home_price = _as_price(home_odds)
+        draw_price = _as_price(draw_odds)
+        away_price = _as_price(away_odds)
+    except (TypeError, ValueError):
+        return None
+
     return (
-        float(home_odds),
-        float(draw_odds),
-        float(away_odds),
+        home_price,
+        draw_price,
+        away_price,
         {
             "p1": home_outcome.get("updatedAt"),
             "draw": draw_outcome.get("updatedAt"),
@@ -183,11 +199,47 @@ def extract_1x2_present(event: dict) -> dict | None:
         if raw is None:
             continue
         try:
-            price = float(raw)
+            price = _as_price(raw)
         except (TypeError, ValueError):
             continue
-        found[name] = (price, outcome.get("updatedAt"))
+        found[name] = (price, outcome.get("updatedAt"), bool(outcome.get("locked")))
     return found or None
+
+
+def extract_ou_present(event: dict) -> dict | None:
+    """Over and under 2.5 prices that this body actually carries.
+
+    One side can move on its own. Requiring both kept the side that
+    changed on the previous price.
+    """
+    markets = (event.get("scopes") or {}).get(ONWIN_1X2_SCOPE, {}).get("markets") or {}
+    if not isinstance(markets, dict):
+        return None
+    for key, market in markets.items():
+        if not isinstance(market, dict):
+            continue
+        if parse_ou_line_from_name(str(key)) != TARGET_OU_LINE:
+            continue
+        outcomes = market.get("outcomes") or {}
+        if not isinstance(outcomes, dict):
+            continue
+        found = {"line": TARGET_OU_LINE}
+        for name, outcome in (
+            ("over", outcomes.get("outcome::over") or outcomes.get("over")),
+            ("under", outcomes.get("outcome::under") or outcomes.get("under")),
+        ):
+            if not isinstance(outcome, dict) or outcome.get("coefficient") is None:
+                continue
+            try:
+                price = _as_price(outcome.get("coefficient"))
+            except (TypeError, ValueError):
+                continue
+            if not _MIN_OU_ODDS <= price <= _MAX_OU_ODDS:
+                continue
+            found[name] = (price, outcome.get("updatedAt"), bool(outcome.get("locked")))
+        if "over" in found or "under" in found:
+            return found
+    return None
 
 
 class OnWinParser:

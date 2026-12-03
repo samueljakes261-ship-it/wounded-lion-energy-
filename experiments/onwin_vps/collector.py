@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from experiments.onwin_vps.book import CollectionBook
@@ -149,14 +150,14 @@ def _shape(matches) -> tuple[int, int]:
     return len(events), len(markets)
 
 
-def _deliver(matches, label: str) -> bool | None:
+def _deliver(matches, label: str, collected_at: datetime | None = None) -> bool | None:
     """True when the engine snapshot file was replaced. None when writes are paused."""
     if not publish_enabled():
         _log(f"{label} odds={len(matches)} held locally (ONWIN_VPS_PUBLISH is off)")
         return None
     store = store_live if label == "live" else store_prematch
     try:
-        result = store(matches)
+        result = store(matches, collected_at)
     except Exception as exc:
         _log(f"{label} snapshot was not stored ({type(exc).__name__})")
         return False
@@ -330,7 +331,7 @@ def adopt_live_book(state: OnwinState, payload) -> bool:
     incoming = trial.get_match_odds()
     if current and not incoming:
         if trial.event_count:
-            state.apply_update(payload)
+            state.apply_update(payload, allow_equal=False)
         return False
     if not state.initialized or not state._events:
         state._events = trial._events
@@ -338,12 +339,20 @@ def adopt_live_book(state: OnwinState, payload) -> bool:
         state.initialized = trial.initialized
         return bool(incoming) or state.event_count > 0
     # A full line that finishes after a newer patch must not put the
-    # older coefficient back. updatedAt on each outcome decides.
-    state.apply_update(payload)
-    present = set(trial._events)
-    for event_id in list(state._events):
-        if event_id not in present:
-            del state._events[event_id]
+    # older coefficient back. An equal timestamp keeps the patch. An
+    # older catalogue must not delete events the patch already added.
+    previous_version = state.last_version
+    state.apply_update(payload, allow_equal=False)
+    incoming_version = trial.last_version
+    if (
+        incoming_version is None
+        or previous_version is None
+        or incoming_version >= previous_version
+    ):
+        present = set(trial._events)
+        for event_id in list(state._events):
+            if event_id not in present:
+                del state._events[event_id]
     state.initialized = True
     return bool(state.get_match_odds()) or state.event_count > 0
 
@@ -600,7 +609,15 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 if now - live_post["last"] < LIVE_REWRITE_SECONDS:
                     return
             started = time.perf_counter()
-            published = _deliver(matches, "live")
+            # A heartbeat keeps the collector badge alive. It must not
+            # stamp the odds as collected now, or the engine keeps using
+            # a book the site has already left behind.
+            collected_at = None
+            if not from_network:
+                seen_at = float(held.get("live_at") or 0)
+                if seen_at > 0:
+                    collected_at = datetime.fromtimestamp(seen_at, tz=timezone.utc)
+            published = _deliver(matches, "live", collected_at)
             events, markets = _shape(matches)
             book.note_odds(
                 "live",
@@ -625,7 +642,12 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 if now - prematch["last_post"] < PREMATCH_REWRITE_SECONDS:
                     return
             started = time.perf_counter()
-            published = _deliver(matches, "prematch")
+            collected_at = None
+            if not from_network:
+                seen_at = float(held.get("prematch_at") or 0)
+                if seen_at > 0:
+                    collected_at = datetime.fromtimestamp(seen_at, tz=timezone.utc)
+            published = _deliver(matches, "prematch", collected_at)
             events, markets = _shape(matches)
             book.note_odds(
                 "prematch",
@@ -660,6 +682,13 @@ def run_forever(book: CollectionBook | None = None) -> int:
             book.note_api(_safe_path(url))
 
     def apply_captured(url: str, raw, lane: str, kind: str | None = None) -> None:
+        try:
+            _apply_captured(url, raw, lane, kind)
+        except Exception:
+            seen_payloads.discard(_payload_key(url, raw))
+            raise
+
+    def _apply_captured(url: str, raw, lane: str, kind: str | None = None) -> None:
         kind = kind or feed_kind(url)
         if kind is None:
             _note_feed_url(url)
@@ -668,18 +697,31 @@ def run_forever(book: CollectionBook | None = None) -> int:
         key = _payload_key(url, raw)
         if key in seen_payloads:
             # The same body still proves the feed is alive. Refresh the
-            # snapshot the engine reads, or thirty quiet seconds become
-            # an error even though the page answered.
+            # book it belongs to. An untagged repeat used to refresh the
+            # live book and leave the prematch prices untouched.
             book.note_response()
-            book.note_traffic(kind, lane or "live")
-            fresh = lane or "live"
-            if held.get(fresh):
+            trees = sports_bodies(raw)
+            body = trees if len(trees) > 1 else (trees[0] if trees else None)
+            resolved = resolve_lane(lane, kind, body) if body is not None else (lane or "")
+            book.note_traffic(kind, resolved or lane or "live")
+            targets = (
+                ["live", "prematch"]
+                if resolved == "both"
+                else ["prematch"]
+                if resolved == "prematch"
+                else ["live"]
+            )
+            wrote = False
+            for fresh in targets:
+                if not held.get(fresh):
+                    continue
                 remember(fresh, held[fresh])
                 if fresh == "live":
                     publish_live(from_network=True)
                 else:
                     publish_prematch(from_network=True)
-            else:
+                wrote = True
+            if not wrote:
                 _write_status(book)
             return
         seen_payloads.add(key)

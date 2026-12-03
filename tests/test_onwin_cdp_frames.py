@@ -292,6 +292,67 @@ def test_blank_iframe_keeps_its_parent_lane_and_a_body_is_captured():
     assert url in feed.take_noticed()
 
 
+def test_a_failed_body_read_is_asked_for_once_more():
+    feed = CdpFrameFeed()
+    url = (
+        "https://api-onwin-tr--prd--sb.538.lol/rpc/"
+        "sumstats.frontserver.command.get_main_line.erisgaming"
+    )
+    feed.handle_message(
+        {
+            "method": "Network.responseReceived",
+            "sessionId": "iframe",
+            "params": {"requestId": "9", "response": {"url": url, "status": 200}},
+        }
+    )
+    feed.handle_message(
+        {
+            "method": "Network.loadingFinished",
+            "sessionId": "iframe",
+            "params": {"requestId": "9"},
+        }
+    )
+    reads = [item for item in feed.commands if item["method"] == "Network.getResponseBody"]
+    feed.handle_message({"id": reads[-1]["id"], "error": {"code": -32000, "message": "No resource"}})
+    reads = [item for item in feed.commands if item["method"] == "Network.getResponseBody"]
+    assert len(reads) == 2
+    assert reads[-1]["params"]["requestId"] == "9"
+    feed.handle_message({"id": reads[-1]["id"], "error": {"code": -32000, "message": "No resource"}})
+    assert len([item for item in feed.commands if item["method"] == "Network.getResponseBody"]) == 2
+    assert feed.take() == []
+    feed.handle_message(
+        {
+            "method": "Network.loadingFinished",
+            "sessionId": "iframe",
+            "params": {"requestId": "10"},
+        }
+    )
+    feed.handle_message(
+        {
+            "method": "Network.responseReceived",
+            "sessionId": "iframe",
+            "params": {"requestId": "11", "response": {"url": url, "status": 200}},
+        }
+    )
+    feed.handle_message(
+        {
+            "method": "Network.loadingFinished",
+            "sessionId": "iframe",
+            "params": {"requestId": "11"},
+        }
+    )
+    reads = [item for item in feed.commands if item["method"] == "Network.getResponseBody"]
+    feed.handle_message({"id": reads[-1]["id"], "error": {"code": -32000, "message": "No resource"}})
+    reads = [item for item in feed.commands if item["method"] == "Network.getResponseBody"]
+    feed.handle_message(
+        {
+            "id": reads[-1]["id"],
+            "result": {"body": '{"sports":{"1":{}}}', "base64Encoded": False},
+        }
+    )
+    assert feed.take()[0]["raw"] == {"sports": {"1": {}}}
+
+
 def test_a_socket_price_is_captured_as_a_gap():
     import json
 

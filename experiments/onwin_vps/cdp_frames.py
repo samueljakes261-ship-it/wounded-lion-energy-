@@ -369,6 +369,8 @@ class CdpFrameFeed:
             "url": url,
             "lane": lane,
             "kind": kind,
+            "request_id": request_id,
+            "session_id": session_id,
         }
 
     def _finished(self, params: dict, session_id: str) -> None:
@@ -385,7 +387,19 @@ class CdpFrameFeed:
 
     def _finish_command(self, msg: dict) -> None:
         meta = self._bodies.pop(msg.get("id"), None)
-        if meta is None or "result" not in msg:
+        if meta is None:
+            return
+        if "result" not in msg:
+            # One missed body used to drop that price forever. Ask once more.
+            if meta.get("retried"):
+                return
+            meta["retried"] = True
+            command_id = self._command(
+                "Network.getResponseBody",
+                {"requestId": str(meta.get("request_id") or "")},
+                meta.get("session_id") or None,
+            )
+            self._bodies[command_id] = meta
             return
         result = msg.get("result") or {}
         body = result.get("body") or ""

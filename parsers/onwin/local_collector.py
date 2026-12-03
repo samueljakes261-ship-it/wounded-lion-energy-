@@ -111,7 +111,7 @@ def sports_bodies(payload) -> list:
             found.append(node)
             return
         if isinstance(node, dict):
-            for key in ("result", "data", "payload"):
+            for key in ("result", "data", "payload", "diff"):
                 inner = node.get(key)
                 if isinstance(inner, (dict, list)):
                     walk(inner)

@@ -351,6 +351,29 @@ def test_older_live_catalogue_does_not_restore_a_newer_coefficient():
     assert state.get_match_odds()[0].away_odds == 6.0
 
 
+def test_an_older_live_catalogue_does_not_drop_a_newer_event():
+    from experiments.onwin_vps.collector import adopt_live_book
+    from parsers.onwin.state import OnwinState
+    from tests.test_onwin_state import make_event, make_payload
+
+    state = OnwinState()
+    state.load_initial(
+        make_payload(
+            {
+                "e1": make_event(odds=(1.80, 3.40, 4.50, 10)),
+                "e2": make_event(home="Other", away="Side", odds=(2.00, 3.20, 3.60, 20)),
+            },
+            versions=[5],
+        )
+    )
+    assert adopt_live_book(
+        state,
+        make_payload({"e1": make_event(odds=(1.50, 3.40, 4.50, 1))}, versions=[1]),
+    ) is True
+    assert "e2" in state.all_event_ids()
+    assert state.get_match_odds()[0].home_odds == 1.80
+
+
 def test_a_failed_post_does_not_call_the_vps_down(monkeypatch, capsys):
     import requests
 
