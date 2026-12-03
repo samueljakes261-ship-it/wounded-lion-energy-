@@ -394,6 +394,39 @@ async def test_odds_frame_after_heartbeats_uses_same_session(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_healthy_quiet_odds_do_not_resubscribe(monkeypatch):
+    """A fresh heartbeat and odds younger than the unhealthy bar stay up.
+
+    The warning threshold is earlier than that bar. Resubscribing there
+    was refreshing the book on a timer and reporting the feed as quiet.
+    """
+    monkeypatch.setattr(worker_module, "ODDS_STALE_WARN_SECONDS", 0.2)
+    monkeypatch.setattr(worker_module, "ODDS_UNHEALTHY_SECONDS", 5.0)
+    monkeypatch.setattr(worker_module, "RESUBSCRIBE_COOLDOWN_SECONDS", 0.0)
+    worker = OrbitWorker()
+
+    class _Feed:
+        def __init__(self):
+            self.resubscribe_calls = 0
+
+        async def resubscribe_all(self):
+            self.resubscribe_calls += 1
+            return 1
+
+    feed = _Feed()
+    worker._feed = feed
+    now = time.time()
+    worker._state["last_update_at"] = now - 1.0
+    worker._state["last_heartbeat_at"] = now
+    await worker._maybe_lightweight_recovery()
+    assert feed.resubscribe_calls == 0
+    worker._state["last_update_at"] = time.time() - 6.0
+    worker._state["last_heartbeat_at"] = time.time()
+    await worker._maybe_lightweight_recovery()
+    assert feed.resubscribe_calls == 1
+
+
+@pytest.mark.anyio
 async def test_stale_odds_with_heartbeats_resubscribes_without_reconnect(monkeypatch):
     monkeypatch.setattr(worker_module, "ODDS_STALE_WARN_SECONDS", 0.05)
     monkeypatch.setattr(worker_module, "ODDS_UNHEALTHY_SECONDS", 0.05)

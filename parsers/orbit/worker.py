@@ -378,8 +378,9 @@ class OrbitWorker:
 
     async def _maybe_lightweight_recovery(self):
         """
-        Heartbeats still flowing but odds frozen: resubscribe on the
-        SAME websocket. Do not open a second session.
+        Heartbeats still flowing but the book is past the unhealthy
+        odds age: resubscribe on the SAME websocket. Do not open a
+        second session. A shorter quiet stretch only logs a warning.
         """
         if self._feed is None or not hasattr(self._feed, "resubscribe_all"):
             return
@@ -388,7 +389,10 @@ class OrbitWorker:
         last_hb = self._state.get("last_heartbeat_at")
         if last_odds is None or last_hb is None:
             return
-        if time.time() - last_odds < ODDS_STALE_WARN_SECONDS:
+        # A warning at ODDS_STALE_WARN_SECONDS is only a log. Resubscribing
+        # on that shorter window replaced a quiet but healthy book every
+        # cooldown and made "last odds" sit just under the unhealthy bar.
+        if time.time() - last_odds < ODDS_UNHEALTHY_SECONDS:
             return
         if time.time() - last_hb > 15:
             return

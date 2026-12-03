@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from engine.matcher import EventMatcher
 from models.back_lay_opportunity import BackLayOpportunity
 from models.markets import arb_group_key, is_over_under_market
@@ -51,18 +53,17 @@ class BackLayDetector:
 
         lay_matches = [m for m in matches if m.side == "LAY"]
         back_matches = [m for m in matches if m.side != "LAY"]
+        backs_by_key: dict[tuple, list] = defaultdict(list)
+        for back in back_matches:
+            backs_by_key[
+                (self.matcher.same_event_key(back), arb_group_key(back))
+            ].append(back)
 
         opportunities = []
 
         for lay in lay_matches:
-            for back in back_matches:
-
-                if not self.matcher.is_same_event(back, lay):
-                    continue
-
-                if arb_group_key(back) != arb_group_key(lay):
-                    continue
-
+            key = (self.matcher.same_event_key(lay), arb_group_key(lay))
+            for back in backs_by_key.get(key, ()):
                 fields = (
                     self.OU_OUTCOME_FIELDS
                     if is_over_under_market(back.market)

@@ -80,36 +80,42 @@ def _sport(match) -> str:
     return value
 
 
-def _same_fixture(matcher: EventMatcher, left, right) -> bool:
+def _fixture_key(matcher: EventMatcher, match):
     """3-character home/away prefix, ignoring feed type.
 
-    EventMatcher.is_same_event refuses to pair live with prematch. The
-    transition check has to see across that boundary.
+    An empty prefix is not a fixture. EventMatcher.is_same_event refuses
+    to pair live with prematch, so this key is only for the transition
+    check that has to see across that boundary.
     """
-    if _sport(left) != _sport(right):
-        return False
-    home_left = matcher._prefix(left.home_team)
-    home_right = matcher._prefix(right.home_team)
-    away_left = matcher._prefix(left.away_team)
-    away_right = matcher._prefix(right.away_team)
-    if not home_left or not away_left:
-        return False
-    return home_left == home_right and away_left == away_right
+    home = matcher._prefix(match.home_team)
+    away = matcher._prefix(match.away_team)
+    if not home or not away:
+        return None
+    return (_sport(match), home, away)
+
+
+def _same_fixture(matcher: EventMatcher, left, right) -> bool:
+    left_key = _fixture_key(matcher, left)
+    right_key = _fixture_key(matcher, right)
+    return left_key is not None and left_key == right_key
 
 
 def drop_prematch_superseded_by_live(prematch_matches, live_matches, matcher=None):
     """A prematch card must not survive once the same event is live."""
     matcher = matcher or EventMatcher()
-    live = [
-        match for match in live_matches or []
-        if (getattr(match, "feed_type", "live") or "live") == "live"
-    ]
-    if not live:
+    live_keys = set()
+    for match in live_matches or []:
+        if (getattr(match, "feed_type", "live") or "live") != "live":
+            continue
+        key = _fixture_key(matcher, match)
+        if key is not None:
+            live_keys.add(key)
+    if not live_keys:
         return list(prematch_matches)
     kept = []
     for match in prematch_matches:
         feed = getattr(match, "feed_type", "prematch") or "prematch"
-        if feed == "prematch" and any(_same_fixture(matcher, match, other) for other in live):
+        if feed == "prematch" and _fixture_key(matcher, match) in live_keys:
             continue
         kept.append(match)
     return kept

@@ -708,6 +708,8 @@ _kolay90_prematch_worker: Kolay90PrematchWorker | None = None
 _kolay90_live_worker = None
 _prematch_last_matched = 0
 _prematch_last_opportunities = 0
+_last_live_matched = 0
+_last_live_opportunities = 0
 _prematch_last_back_lay = 0
 _prematch_last_cache_n = 0
 _prematch_back_lay_sig = None
@@ -1426,6 +1428,7 @@ async def collect_opportunities(bankroll=1000):
     comes from the three persistent workers publishing continuously in
     the background, NOT from this function's call frequency.
     """
+    global _last_live_matched, _last_live_opportunities
 
     finder = MatchFinder()
     selector = BestOddsSelector()
@@ -1657,6 +1660,21 @@ async def collect_opportunities(bankroll=1000):
 
         print(f"[ENGINE] {ts} | {' + '.join(sources)} update | matching...")
 
+    # Collector badges read this file. Matching a full prematch book
+    # happens after this write, so a long tick cannot leave Orbit on
+    # the startup snapshot the dashboard still has from the previous tick.
+    _write_status(
+        onwin_status=onwin_status,
+        betkanyon_status=betkanyon_status,
+        orbit_status=orbit_status,
+        onwin_age=onwin_age,
+        betkanyon_age=betkanyon_age,
+        orbit_age=orbit_age,
+        matched_count=_last_live_matched,
+        opportunity_count=_last_live_opportunities,
+        now_dt=now_dt,
+    )
+
     # --------------------------------------------------------
     # Existing engine pipeline, unchanged: MatchFinder ->
     # BestOddsSelector -> ArbitrageDetector -> StakeCalculator.
@@ -1775,6 +1793,9 @@ async def collect_opportunities(bankroll=1000):
     )
 
     _run_prematch_tick(bankroll=bankroll, now_dt=now_dt, live_matches=matches)
+
+    _last_live_matched = len(matched_events)
+    _last_live_opportunities = len(opportunities)
 
     _write_status(
         onwin_status=onwin_status,

@@ -17,6 +17,8 @@ If an exchange commission rate is added later, apply it in
 `_is_profitable` before accepting a candidate. Do not invent a rate.
 """
 
+from collections import defaultdict
+
 from models.back_lay_opportunity import (
     OPPORTUNITY_TYPE_BACK_LAY,
     BackLayOpportunity,
@@ -184,18 +186,24 @@ class PrematchBackLayDetector:
         Two candidate events leave the LAY unattached.
         """
         matcher = EventMatcher()
+        indexed = defaultdict(list)
+        for event in events:
+            books_by_key = defaultdict(set)
+            for back in event.matches:
+                if explicit_side(back) == "LAY":
+                    continue
+                key = (matcher.same_event_key(back), arb_group_key(back))
+                books_by_key[key].add(back.bookmaker)
+            for key, books in books_by_key.items():
+                indexed[key].append((event, books))
+
         lays = [match for match in matches if explicit_side(match) == "LAY"]
         for lay in lays:
+            key = (matcher.same_event_key(lay), arb_group_key(lay))
             hits = []
-            for event in events:
-                for back in event.matches:
-                    if back.bookmaker == lay.bookmaker:
-                        continue
-                    if arb_group_key(back) != arb_group_key(lay):
-                        continue
-                    if matcher.is_same_event(back, lay):
-                        hits.append(event)
-                        break
+            for event, books in indexed.get(key, ()):
+                if any(book != lay.bookmaker for book in books):
+                    hits.append(event)
             if len(hits) == 1:
                 hits[0].add_match(lay)
 
