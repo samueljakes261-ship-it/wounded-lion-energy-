@@ -44,7 +44,7 @@ from parsers.onwin.local_collector import (
     resolve_lane,
     should_reload_live,
     should_reload_prematch,
-    unwrap_sports,
+    sports_bodies,
 )
 from parsers.onwin.prematch_snapshot import peek_stored as peek_prematch
 from parsers.onwin.prematch_snapshot import store_local_snapshot as store_prematch
@@ -686,8 +686,8 @@ def run_forever(book: CollectionBook | None = None) -> int:
         if len(seen_payloads) > 4000:
             seen_payloads.clear()
         _note_feed_url(url)
-        payload = unwrap_sports(raw)
-        if payload is None:
+        trees = sports_bodies(raw)
+        if not trees:
             if kind == "snapshot" and isinstance(raw, dict):
                 _log(
                     "snapshot body had no sports tree "
@@ -705,9 +705,37 @@ def run_forever(book: CollectionBook | None = None) -> int:
             else:
                 _write_status(book)
             return
+        # A gap is often several trees in one response. The state merger
+        # already walks that list; handing it only the first tree kept
+        # every other event on the catalogue price.
+        payload = trees if len(trees) > 1 else trees[0]
         book.note_response()
         lane = resolve_lane(lane, kind, payload)
         book.note_traffic(kind, lane)
+        if lane == "both":
+            # One body covers both books. Merge it into each. Do not let
+            # it replace either catalogue, or a mixed gap would wipe the
+            # book it only partially contains.
+            if saw_live["ok"] or kind != "snapshot":
+                state.apply_update(payload)
+            else:
+                adopt_live_book(state, payload)
+            saw_live["ok"] = state.initialized and (
+                state.event_count > 0 or bool(held["live"])
+            )
+            live_odds = state.get_match_odds()
+            if live_odds:
+                remember("live", live_odds)
+                publish_live(from_network=True)
+            prematch_kind = "update" if prematch_state.initialized else kind
+            matches = prematch_state.accept_prematch(payload, prematch_kind)
+            if matches:
+                prematch["matches"] = matches
+                remember("prematch", matches)
+                publish_prematch(from_network=True)
+            elif not live_odds:
+                _write_status(book)
+            return
         if lane == "prematch":
             # The prelive page keeps patching coefficients after the
             # opening catalogue. Publishing only that catalogue left the

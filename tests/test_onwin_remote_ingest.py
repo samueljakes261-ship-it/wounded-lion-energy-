@@ -6,7 +6,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from models.match import MatchOdds
-from parsers.onwin.local_collector import feed_kind, snapshot_lane, unwrap_sports
+from parsers.onwin.local_collector import (
+    feed_kind,
+    resolve_lane,
+    snapshot_lane,
+    sports_bodies,
+    unwrap_sports,
+)
 from parsers.onwin.parser import FOOTBALL_SPORT_ID
 from parsers.onwin.prematch_snapshot import (
     accept_remote_snapshot as accept_prematch,
@@ -68,6 +74,10 @@ def test_feed_kind_matches_the_live_sportsbook_paths():
     assert feed_kind(gap) == "update"
     wrapped = unwrap_sports({"result": {"sports": {"football": {}}}})
     assert wrapped["sports"]["football"] == {}
+    first = {"sports": {"one": {}}}
+    second = {"sports": {"two": {}}}
+    assert sports_bodies([first, {"result": second}]) == [first, second]
+    assert resolve_lane("", "update", None) == "live"
 
 
 def test_ingest_stores_live_rows_and_rejects_a_bad_token(snapshot_file):
@@ -212,6 +222,10 @@ def test_snapshot_lane_separates_live_and_prematch():
         "events": {"e2": {"diff": {"status": "not_started"}}}
     }
     assert snapshot_lane(mixed) is None
+    assert resolve_lane("", "update", _tree("not_started")) == "prematch"
+    assert resolve_lane("", "update", _tree("in_progress")) == "live"
+    assert resolve_lane("", "update", mixed) == "both"
+    assert resolve_lane("prematch", "update", _tree("in_progress")) == "prematch"
 
 
 def test_prematch_ingest_uses_the_same_token_and_stays_out_of_live(snapshot_file, tmp_path, monkeypatch):

@@ -691,6 +691,75 @@ def test_prematch_patch_before_the_catalogue_is_not_published():
     assert state.accept_prematch(early, "update") is None
 
 
+def test_a_gap_list_updates_every_event_not_only_the_first():
+    state = OnwinState()
+    first = make_event(
+        status="not_started",
+        odds=(1.80, 3.40, 4.50, 1000),
+        home="Galatasaray",
+        away="Fenerbahce",
+    )
+    second = make_event(
+        status="not_started",
+        odds=(2.10, 3.20, 3.60, 1000),
+        home="Besiktas",
+        away="Trabzonspor",
+    )
+    catalogue = [
+        make_payload({"e1": first}, versions=[1]),
+        make_payload({"e2": second}, versions=[1]),
+    ]
+    book = state.accept_prematch(catalogue, "snapshot")
+    assert {row.home_team: row.home_odds for row in book} == {
+        "Galatasaray": 1.80,
+        "Besiktas": 2.10,
+    }
+    gap = [
+        make_payload(
+            {"e2": make_event(
+                status="not_started",
+                odds=(2.40, 3.05, 3.10, 2500),
+                home="Besiktas",
+                away="Trabzonspor",
+            )},
+            versions=[4],
+        )
+    ]
+    book = state.accept_prematch(gap, "update")
+    prices = {row.home_team: row.home_odds for row in book}
+    assert prices["Besiktas"] == 2.40
+    assert prices["Galatasaray"] == 1.80
+
+
+def test_a_gap_that_arrives_before_the_catalogue_is_kept():
+    state = OnwinState()
+    early = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.95, 3.30, 4.10, 2000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[2],
+    )
+    assert state.accept_prematch(early, "update") is None
+    opening = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(opening, "snapshot")
+    assert book[0].home_odds == 1.95
+
+
 def test_prematch_catalogue_matches_the_parser_coefficients():
     from parsers.onwin_prematch.parser import parse_prematch
 

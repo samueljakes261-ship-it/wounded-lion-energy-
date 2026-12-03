@@ -98,6 +98,9 @@ class OnwinState:
         # how many events the most recent apply_update() payload
         # actually contained, for terminal status logging.
         self.last_update_event_count: int = 0
+        # Patches that arrive before the first catalogue. They are merged
+        # after that catalogue so a fast gap is not thrown away.
+        self._early_updates: list = []
 
     @property
     def event_count(self) -> int:
@@ -112,11 +115,20 @@ class OnwinState:
         """
 
         events = {}
-
-        self._walk_football(raw_json, events)
+        version = None
+        payloads = self._coerce_update_payloads(raw_json)
+        if not payloads and isinstance(raw_json, dict):
+            payloads = [raw_json]
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            self._walk_football(payload, events)
+            found = self._extract_version(payload)
+            if found is not None:
+                version = found if version is None else max(version, found)
 
         self._events = events
-        self.last_version = self._extract_version(raw_json)
+        self.last_version = version
         self.initialized = True
 
         return set(events.keys())
@@ -527,7 +539,10 @@ class OnwinState:
             self._events = trial._events
             self.last_version = trial.last_version
             self.initialized = True
-            return odds
+            for earlier in self._early_updates:
+                self.apply_update(earlier)
+            self._early_updates.clear()
+            return self.get_prematch_match_odds() or odds
         previous_version = self.last_version
         self.apply_update(raw_json)
         incoming_version = trial.last_version
@@ -553,6 +568,9 @@ class OnwinState:
             return self.install_catalogue(raw_json) or None
         if kind == "update":
             if not self.initialized:
+                self._early_updates.append(raw_json)
+                if len(self._early_updates) > 50:
+                    del self._early_updates[:-50]
                 return None
             self.apply_update(raw_json)
             return self.get_prematch_match_odds() or None

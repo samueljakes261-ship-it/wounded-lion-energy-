@@ -93,20 +93,36 @@ def feed_kind(url: str) -> str | None:
 
 
 def unwrap_sports(payload):
-    if isinstance(payload, dict) and "sports" in payload:
-        return payload
-    if isinstance(payload, dict):
-        for key in ("result", "data", "payload"):
-            inner = payload.get(key)
-            found = unwrap_sports(inner)
-            if found is not None:
-                return found
-    if isinstance(payload, list):
-        for item in payload:
-            found = unwrap_sports(item)
-            if found is not None:
-                return found
-    return None
+    found = sports_bodies(payload)
+    return found[0] if found else None
+
+
+def sports_bodies(payload) -> list:
+    """Every sports tree in one feed body, in arrival order.
+
+    get_main_line_gap arrives as a list of trees. Keeping the first tree
+    and dropping the rest leaves those events on the opening catalogue,
+    which is the stale price the site has already moved on from.
+    """
+    found: list = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict) and isinstance(node.get("sports"), dict):
+            found.append(node)
+            return
+        if isinstance(node, dict):
+            for key in ("result", "data", "payload"):
+                inner = node.get(key)
+                if isinstance(inner, (dict, list)):
+                    walk(inner)
+                    return
+            return
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(payload)
+    return found
 
 
 def snapshot_lane(payload) -> str | None:
@@ -162,16 +178,64 @@ def resolve_lane(owner_lane: str, kind: str, payload) -> str:
 
     A live response whose frame page is a different Playwright wrapper used
     to be dropped. The sports tree still says whether the events are
-    in progress. An update with no page stays on the live book, which is
-    where gap traffic belongs.
+    in progress. An update with no page is classified the same way, so a
+    prematch gap is not written onto the live book and then ignored.
     """
-    if owner_lane:
+    if owner_lane in ("live", "prematch", "both"):
         return owner_lane
-    if kind == "snapshot":
-        return snapshot_lane(payload) or ""
+    detected = _lanes_in_body(payload)
+    if detected == {"live", "prematch"}:
+        return "both"
+    if len(detected) == 1:
+        return next(iter(detected))
     if kind == "update":
         return "live"
     return ""
+
+
+def _lanes_in_body(payload) -> set[str]:
+    trees = payload if isinstance(payload, list) else sports_bodies(payload)
+    if isinstance(payload, dict) and not trees:
+        trees = [payload]
+    found: set[str] = set()
+    for tree in trees:
+        if not isinstance(tree, dict):
+            continue
+        detected = snapshot_lane(tree)
+        if detected:
+            found.add(detected)
+        elif _tree_is_mixed(tree):
+            found.update(("live", "prematch"))
+    return found
+
+
+def _tree_is_mixed(payload) -> bool:
+    """True when one tree contains both a live event and an upcoming one."""
+    football = (payload or {}).get("sports", {}).get(FOOTBALL_SPORT_ID) or {}
+    live = False
+    upcoming = False
+    for category in (football.get("categories") or {}).values():
+        if not isinstance(category, dict):
+            continue
+        for tournament in (category.get("tournaments") or {}).values():
+            if not isinstance(tournament, dict):
+                continue
+            events = tournament.get("events") or {}
+            if not isinstance(events, dict):
+                continue
+            for event in events.values():
+                if not isinstance(event, dict):
+                    continue
+                status = str((event.get("diff") or {}).get("status") or "")
+                if not status or status in FINISHED_STATUSES:
+                    continue
+                if status == "in_progress":
+                    live = True
+                else:
+                    upcoming = True
+                if live and upcoming:
+                    return True
+    return False
 
 
 def page_lane(owner, live_page, prematch_page) -> str:
@@ -431,22 +495,26 @@ def main() -> int:
             response = request.response()
             if response is None or response.status >= 400:
                 return
-            payload = unwrap_sports(json.loads(response.body()))
-            if payload is None:
+            raw_body = json.loads(response.body())
+            trees = sports_bodies(raw_body)
+            if not trees:
                 return
+            payload = trees if len(trees) > 1 else trees[0]
             lane = "live"
             if owner is prematch_page:
                 lane = "prematch"
-            elif owner is None and kind == "snapshot":
-                lane = snapshot_lane(payload) or ""
-            if lane == "prematch":
-                matches = prematch_state.accept_prematch(payload, kind)
+            elif owner is None:
+                lane = resolve_lane("", kind, payload)
+            if lane in ("prematch", "both"):
+                prematch_kind = kind if lane == "prematch" else "update"
+                matches = prematch_state.accept_prematch(payload, prematch_kind)
                 if matches:
                     prematch["matches"] = matches
                     _log(f"prematch odds={len(matches)}")
                     publish_prematch()
-                return
-            if lane != "live":
+                if lane == "prematch":
+                    return
+            if lane not in ("live", "both"):
                 return
             if kind == "snapshot":
                 state.load_initial(payload)
