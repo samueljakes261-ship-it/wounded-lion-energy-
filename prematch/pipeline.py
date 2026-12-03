@@ -15,6 +15,10 @@ from models.back_lay_opportunity import OPPORTUNITY_TYPE_BACK_BACK
 from models.markets import is_1x2_market, is_over_under_market
 from prematch.back_lay import serialize_back_lay_opportunities
 from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
+from engine.opportunity_validity import (
+    drop_prematch_superseded_by_live,
+    quote_is_actionable,
+)
 
 PREMATCH_CACHE_FILE = Path("cached_prematch_opportunities.json")
 # Prematch snapshots can take longer than a live poll (many tournament
@@ -71,7 +75,9 @@ def _opportunity_is_source_safe(opportunity):
     return True, "VERIFIED"
 
 
-def build_prematch_opportunities(matches, bankroll=1000):
+def build_prematch_opportunities(matches, bankroll=1000, live_matches=None):
+    matches = [match for match in matches if quote_is_actionable(match)]
+    matches = drop_prematch_superseded_by_live(matches, live_matches or [])
     finder = MatchFinder()
     selector = BestOddsSelector()
     detector = ArbitrageDetector()

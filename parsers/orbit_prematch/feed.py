@@ -298,8 +298,27 @@ class OrbitPrematchFeed:
             self.last_frame_kind = "ignored"
             self.stats["ws_unknown_market"] += 1
             return []
+        definition = raw.get("marketDefinition") if isinstance(raw.get("marketDefinition"), dict) else {}
+        status = str(definition.get("status") or "").strip().upper()
+        if status in {
+            "CLOSED", "SETTLED", "COMPLETED", "COMPLETE", "CANCELLED",
+            "CANCELED", "ABANDONED", "VOID", "VOIDED", "ENDED", "SUSPENDED",
+        } or definition.get("inPlay") is True:
+            # Prematch is over once the market closes or the event is
+            # actually in play. Explicit inPlay only — a missing flag
+            # is not treated as live.
+            self._runner_ladders.pop(market_id, None)
+            self._matches_by_market.pop(market_id, None)
+            self.last_frame_kind = "odds"
+            return []
+        rc_rows = raw.get("rc") if isinstance(raw.get("rc"), list) else []
+        if raw.get("img") is True and not rc_rows:
+            self.last_frame_kind = "ignored"
+            return list(self._matches_by_market.get(market_id, []))
         try:
             cache = self._runner_ladders.setdefault(market_id, {})
+            if raw.get("img") is True and rc_rows:
+                cache.clear()
             parsed = OrbitParser.parse(
                 raw,
                 self._catalogue[market_id],

@@ -56,10 +56,12 @@ def display_collector_status(status: str | None, scheduled: bool | None = None) 
 
 
 def should_replace_snapshot(incoming, previous_count: int, feeds_ready: bool) -> bool:
-    """Replace last-good only with a complete, non-empty snapshot."""
-    incoming_count = len(incoming or [])
-    if incoming_count > 0 and feeds_ready:
-        return True
-    if previous_count <= 0:
-        return incoming_count > 0 or feeds_ready
-    return False
+    """Replace the card list when this cycle's books were actually read.
+
+    A feed that is down must not wipe the last good list with an empty
+    accident. A ready cycle publishes its result, including an empty
+    list, so a card whose odds moved or whose event ended is removed.
+    """
+    if not feeds_ready:
+        return False
+    return True

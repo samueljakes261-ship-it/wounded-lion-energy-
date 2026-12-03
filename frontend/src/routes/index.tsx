@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { resolveApiConfig } from "@/lib/api-config"
 import { t, type FeedMode, type Lang } from "@/lib/i18n"
@@ -6,8 +6,8 @@ import {
   bookmakersFromOpportunities,
   bookmakersFromStatus,
   filterOpportunities,
-  keepLastGoodSnapshot,
   parseOptionalNumber,
+  replaceOpportunitySnapshot,
 } from "@/lib/opportunity-filters"
 import { StakePlanPanel } from "@/components/stake-plan"
 import { Input } from "@/components/ui/input"
@@ -571,6 +571,7 @@ function Dashboard() {
   const [minOdds, setMinOdds] = useState("")
   const [maxOdds, setMaxOdds] = useState("")
   const [selectedBooks, setSelectedBooks] = useState<string[]>([])
+  const opportunityRequest = useRef(0)
 
   const loadCollectorStatus = async () => {
     try {
@@ -594,6 +595,8 @@ function Dashboard() {
   }
 
   const loadOpportunities = async () => {
+    const generation = opportunityRequest.current + 1
+    opportunityRequest.current = generation
     try {
       setLoading(true)
 
@@ -606,9 +609,12 @@ function Dashboard() {
       }
 
       const data = await response.json()
+      if (generation !== opportunityRequest.current) {
+        return
+      }
 
       setOpportunities((previous) =>
-        keepLastGoodSnapshot(Array.isArray(data) ? data : [], previous)
+        replaceOpportunitySnapshot(data, previous)
       )
       setLastUpdated(new Date())
       setError(null)

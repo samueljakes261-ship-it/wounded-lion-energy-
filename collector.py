@@ -17,6 +17,8 @@ from engine.collector_health import (
     is_connection_dead_error,
 )
 from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
+from engine.opportunity_validity import quote_is_actionable
+from parsers.orbit.health import badge_override
 from engine.best_odds_selector import BestOddsSelector, NoBackableOddsError
 from engine.arbitrage_detector import ArbitrageDetector
 from engine.over_under import build_over_under_opportunities
@@ -55,6 +57,7 @@ from prematch.back_lay import find_prematch_back_lay
 
 
 CACHE_FILE = Path("cached_opportunities.json")
+_cache_writes: dict[str, str] = {}
 
 # Collector/engine health, written every tick so a SEPARATE process
 # (api.py) can report live collector status without importing/starting
@@ -1396,17 +1399,16 @@ def _write_cache(
             }
         )
 
-    if not cache and CACHE_FILE.exists():
-        return
-
-    _atomic_write_text(
-        CACHE_FILE,
-        json.dumps(
-            cache,
-            indent=4,
-            ensure_ascii=False,
-        ),
+    text = json.dumps(
+        cache,
+        indent=4,
+        ensure_ascii=False,
     )
+    key = str(CACHE_FILE)
+    if _cache_writes.get(key) == text and CACHE_FILE.exists():
+        return
+    _cache_writes[key] = text
+    _atomic_write_text(CACHE_FILE, text)
 
 
 # ============================================================
@@ -1602,6 +1604,7 @@ async def collect_opportunities(bankroll=1000):
     # of its bookmaker's feed is fine.
     now_dt = datetime.now(timezone.utc)
     matches, stale_match_count = _filter_stale_matches(matches, now_dt)
+    matches = [match for match in matches if quote_is_actionable(match)]
 
     if stale_match_count:
         warn_key = "stale_matches_last_warn_at"
@@ -1760,20 +1763,18 @@ async def collect_opportunities(bankroll=1000):
             _print_back_lay_opportunity(back_lay_opportunity)
 
     # --------------------------------------------------------
-    # Cache: only rewrite when something actually changed (or on the
-    # very first tick, so the cache isn't left empty/missing) instead
-    # of on every ~1s engine tick.
+    # Cache: publish this tick's cards, including an empty list when
+    # the odds no longer support an arb. Identical JSON is not rewritten.
     # --------------------------------------------------------
 
-    if triggered or not CACHE_FILE.exists():
-        _write_cache(
-            opportunities,
-            generated_at_dt=now_dt,
-            back_lay_opportunities=back_lay_opportunities,
-            over_under_opportunities=over_under_opportunities,
-        )
+    _write_cache(
+        opportunities,
+        generated_at_dt=now_dt,
+        back_lay_opportunities=back_lay_opportunities,
+        over_under_opportunities=over_under_opportunities,
+    )
 
-    _run_prematch_tick(bankroll=bankroll, now_dt=now_dt)
+    _run_prematch_tick(bankroll=bankroll, now_dt=now_dt, live_matches=matches)
 
     _write_status(
         onwin_status=onwin_status,
@@ -1918,7 +1919,7 @@ def _prematch_zero_reason(bk_n, orbit_n, matched_n, stale_n, total_arbs, kolay90
     return "no_qualifying_prices"
 
 
-def _run_prematch_tick(bankroll, now_dt):
+def _run_prematch_tick(bankroll, now_dt, live_matches=None):
     """Match/arbitrage prematch feeds only. Never mixes live MatchOdds."""
     global _prematch_last_matched, _prematch_last_opportunities
     global _prematch_last_back_lay, _prematch_back_lay_sig
@@ -1963,6 +1964,10 @@ def _run_prematch_tick(bankroll, now_dt):
         if getattr(match, "feed_type", "prematch") == "prematch"
     ]
     matches, stale_dropped = _filter_prematch_stale(matches, now_dt)
+    from engine.opportunity_validity import drop_prematch_superseded_by_live
+
+    matches = [match for match in matches if quote_is_actionable(match)]
+    matches = drop_prematch_superseded_by_live(matches, live_matches or [])
     bk_matches = [m for m in matches if m.bookmaker.lower() == "betkanyon"]
     orbit_matches = [m for m in matches if m.bookmaker.lower() == "orbit"]
     kolay90_matches = [m for m in matches if m.bookmaker.lower() == "kolay90"]
@@ -2062,13 +2067,9 @@ def _run_prematch_tick(bankroll, now_dt):
         generated_at_dt=now_dt,
         over_under_opportunities=over_under,
     )
-    feed_gap = reason in {
-        "both_feeds_empty",
-        "betkanyon_empty",
-        "orbit_empty",
-        "onwin_empty",
-    }
-    if not should_replace_snapshot(cache, _prematch_last_cache_n, feeds_ready=not feed_gap):
+    # A finished calculation replaces the card list, including an empty
+    # one. A thrown matcher still returns above and leaves the file.
+    if not should_replace_snapshot(cache, _prematch_last_cache_n, feeds_ready=True):
         if _prematch_last_cache_n > 0:
             print(
                 f"[ARB] cache kept ({_prematch_last_cache_n} last-good); "
@@ -2263,6 +2264,29 @@ def _vps_lane_health(report: dict, lane: str, now: float) -> tuple[bool, float |
     return True, age, odds, events
 
 
+def _orbit_snapshot(
+    name, raw_status, age, alive, status_dict, now_dt, max_age=None, quiet_window=90.0,
+):
+    """Shared classifier, then an Orbit-only badge when the socket is up but prices are quiet."""
+    snap = _collector_snapshot(
+        name, raw_status, age, alive, status_dict, now_dt, max_age=max_age,
+    )
+    now = now_dt.timestamp() if hasattr(now_dt, "timestamp") else time.time()
+    limit = MAX_ODDS_AGE_SECONDS if max_age is None else max_age
+    override = badge_override(
+        status_dict,
+        now,
+        odds_limit=limit,
+        quiet_window=quiet_window,
+    )
+    failures = status_dict.get("consecutive_failures") or 0
+    if override == "RECOVERING" and failures >= DEGRADE_AFTER_CONSECUTIVE_FAILURES:
+        return snap
+    if override:
+        snap["collectorStatus"] = override
+    return snap
+
+
 def _write_status(
     onwin_status, betkanyon_status, orbit_status,
     onwin_age, betkanyon_age, orbit_age,
@@ -2439,9 +2463,10 @@ def _write_status(
                 "BetKanyon", betkanyon_status.get("status"), betkanyon_age,
                 betkanyon_alive, betkanyon_status, now_dt,
             ),
-            "orbit": _collector_snapshot(
+            "orbit": _orbit_snapshot(
                 "Orbit", orbit_status.get("status"), orbit_age,
                 orbit_alive, orbit_status, now_dt,
+                quiet_window=90.0,
             ),
             "kolay90": _collector_snapshot(
                 "Kolay90",
@@ -2465,7 +2490,7 @@ def _write_status(
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),
-            "orbit_prematch": _collector_snapshot(
+            "orbit_prematch": _orbit_snapshot(
                 "Orbit Prematch",
                 orbit_pm_status.get("status"),
                 orbit_pm_age,
@@ -2477,6 +2502,7 @@ def _write_status(
                 orbit_pm_status,
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
+                quiet_window=PREMATCH_MAX_ODDS_AGE_SECONDS * 2,
             ),
             "kolay90_prematch": _collector_snapshot(
                 "Kolay90 Prematch",

@@ -12,6 +12,7 @@ Playwright sessions.
 """
 
 import asyncio
+import random
 import time
 from datetime import datetime
 
@@ -22,6 +23,7 @@ from engine.collector_health import (
     is_connection_dead_error,
 )
 from parsers.orbit.feed import OrbitFeed
+from parsers.orbit.health import reconnect_delay
 
 
 INITIAL_BACKOFF_SECONDS = 3
@@ -226,7 +228,7 @@ class OrbitWorker:
                         self._feed = None
 
                     try:
-                        await asyncio.sleep(backoff)
+                        await asyncio.sleep(reconnect_delay(backoff, random.random()))
                     except asyncio.CancelledError:
                         raise
 

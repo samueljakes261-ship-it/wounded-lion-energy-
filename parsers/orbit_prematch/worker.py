@@ -5,6 +5,7 @@ not imported.
 """
 
 import asyncio
+import random
 import time
 from datetime import datetime
 
@@ -13,14 +14,17 @@ from engine.collector_health import (
     MAX_INPLACE_RETRIES,
     is_connection_dead_error,
 )
+from parsers.orbit.health import reconnect_delay
 from parsers.orbit_prematch.feed import OrbitPrematchFeed
 
 
 INITIAL_BACKOFF_SECONDS = 3
 MAX_BACKOFF_SECONDS = 60
 HEALTH_LOG_SECONDS = 20.0
-ODDS_STALE_WARN_SECONDS = 45.0
-RESUBSCRIBE_COOLDOWN_SECONDS = 30.0
+# Prematch prices can sit still for minutes. Resubscribing on a live
+# cadence tears down a quiet but healthy book.
+ODDS_STALE_WARN_SECONDS = 300.0
+RESUBSCRIBE_COOLDOWN_SECONDS = 120.0
 
 
 class OrbitPrematchWorker:
@@ -110,13 +114,14 @@ class OrbitPrematchWorker:
                 elapsed_ms = (time.monotonic() - cycle_start) * 1000
                 kind = getattr(self._feed, "last_frame_kind", "odds")
                 if kind == "heartbeat":
+                    # Heartbeats prove the socket only. They must not
+                    # refresh odds freshness or clear a failure streak.
                     self._state["last_heartbeat_at"] = time.time()
                     self._state["frame_count"] += 1
-                    if self._state.get("matches"):
-                        self._state["last_update_at"] = time.time()
+                    self._state["error"] = None
+                    if self._state["status"] == "connecting":
                         self._state["status"] = "running"
-                        self._state["error"] = None
-                        self._state["consecutive_failures"] = 0
+                    await self._maybe_resubscribe()
                 elif kind == "odds":
                     self._publish_success(matches, elapsed_ms)
                     backoff = INITIAL_BACKOFF_SECONDS
@@ -135,9 +140,14 @@ class OrbitPrematchWorker:
                     )
                     try:
                         await self._feed.reconnect_socket()
-                        self._state["status"] = "running"
+                        # The socket is back. Prices are not, until the
+                        # next odds frame. Don't report the book healthy.
+                        self._state["status"] = "reconnecting"
                         self._state["error"] = None
+                        self._state["feed_healthy"] = False
+                        self._state["reconnect_count"] += 1
                         self._state["consecutive_failures"] = 0
+                        self._state["consecutive_successes"] = 0
                         backoff = INITIAL_BACKOFF_SECONDS
                         continue
                     except Exception as reconnect_exc:
@@ -146,8 +156,10 @@ class OrbitPrematchWorker:
                             f"({type(reconnect_exc).__name__}: {reconnect_exc}); "
                             "keeping catalogue and retrying"
                         )
-                        self._state["status"] = "running"
-                        await asyncio.sleep(backoff)
+                        self._state["status"] = "reconnecting"
+                        self._state["feed_healthy"] = False
+                        self._state["consecutive_failures"] += 1
+                        await asyncio.sleep(reconnect_delay(backoff, random.random()))
                         backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
                         continue
                 consecutive = self._publish_failure(exc)
@@ -169,7 +181,7 @@ class OrbitPrematchWorker:
                         self._feed = None
                     self._state["status"] = "reconnecting"
                     self._state["reconnect_count"] += 1
-                    await asyncio.sleep(backoff)
+                    await asyncio.sleep(reconnect_delay(backoff, random.random()))
                     backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
                 else:
                     print(
@@ -223,8 +235,9 @@ class OrbitPrematchWorker:
             n = await self._feed.resubscribe_all()
             print(f"[ORBIT PREMATCH] resubscribed {n} markets on existing session")
         except Exception as exc:
+            # The socket is still heartbeating. A failed resubscribe
+            # retries after the cooldown instead of forcing a reconnect.
             print(f"[ORBIT PREMATCH] resubscribe failed ({type(exc).__name__}: {exc})")
-            raise
 
     def _maybe_log(self):
         now = time.monotonic()

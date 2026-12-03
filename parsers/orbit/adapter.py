@@ -143,6 +143,22 @@ class OrbitAdapter:
         if side not in OrbitAdapter._SIDE_ATTR:
             raise ValueError(f"Unknown Orbit side: {side!r}")
 
+        status = str(getattr(market, "market_status", "") or "").strip().upper()
+        if status in {
+            "CLOSED",
+            "SETTLED",
+            "COMPLETED",
+            "COMPLETE",
+            "CANCELLED",
+            "CANCELED",
+            "ABANDONED",
+            "VOID",
+            "VOIDED",
+            "ENDED",
+            "SUSPENDED",
+        }:
+            return None
+
         home, draw, away = OrbitAdapter._split_home_draw_away(market)
         if home is not None:
             home_odds = OrbitAdapter._top_price(home, side)
@@ -177,6 +193,9 @@ class OrbitAdapter:
                 ),
                 collected_at=datetime.now(timezone.utc),
                 side=side,
+                event_status=status or None,
+                in_play=bool(getattr(market, "in_play", False)),
+                event_id=str(getattr(market, "event_id", "") or "") or None,
             )
 
         over, under = OrbitAdapter._split_over_under(market)
@@ -217,6 +236,9 @@ class OrbitAdapter:
             collected_at=datetime.now(timezone.utc),
             side=side,
             line=line,
+            event_status=status or None,
+            in_play=bool(getattr(market, "in_play", False)),
+            event_id=str(getattr(market, "event_id", "") or "") or None,
         )
 
     @staticmethod

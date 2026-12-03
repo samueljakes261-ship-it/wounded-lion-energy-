@@ -141,3 +141,14 @@ export function keepLastGoodSnapshot<T>(
   }
   return incoming
 }
+
+/** A successful server list replaces the cards, including an empty list. */
+export function replaceOpportunitySnapshot<T>(
+  incoming: unknown,
+  previous: T[]
+): T[] {
+  if (!Array.isArray(incoming)) {
+    return keepLastGoodSnapshot(undefined, previous)
+  }
+  return incoming as T[]
+}

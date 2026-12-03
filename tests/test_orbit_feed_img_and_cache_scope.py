@@ -109,6 +109,43 @@ async def test_img_true_removes_runner_omitted_from_full_image():
 
 
 @pytest.mark.anyio
+async def test_empty_img_does_not_wipe_cached_ladders():
+    feed = _feed(
+        [
+            _image("1.1", 2.0, 3.4, 3.8),
+            {"id": "1.1", "img": True, "rc": []},
+        ],
+        [_catalogue("1.1", "Home FC", "Away FC")],
+    )
+    first = await feed.receive_next()
+    second = await feed.receive_next()
+    assert first
+    assert second
+    assert feed.last_frame_kind == "ignored"
+    assert DRAW in feed._runner_ladders["1.1"]
+
+
+@pytest.mark.anyio
+async def test_closed_market_is_removed_immediately():
+    feed = _feed(
+        [
+            _image("1.1", 2.0, 3.4, 3.8),
+            {
+                "id": "1.1",
+                "img": False,
+                "marketDefinition": {"status": "CLOSED", "inPlay": True},
+                "rc": [{"id": HOME, "bdatb": _ladder(2.0), "bdatl": _ladder(2.1)}],
+            },
+        ],
+        [_catalogue("1.1", "Home FC", "Away FC")],
+    )
+    assert await feed.receive_next()
+    assert await feed.receive_next() == []
+    assert feed.get_match_odds() == []
+    assert feed.last_frame_kind == "odds"
+
+
+@pytest.mark.anyio
 async def test_empty_delta_keeps_existing_market_odds():
     feed = _feed(
         [

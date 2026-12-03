@@ -28,7 +28,10 @@ def test_scheduled_restart_is_disabled_by_default():
 
 def test_empty_acquisition_does_not_clear_last_good():
     assert should_replace_snapshot([], previous_count=4, feeds_ready=False) is False
-    assert should_replace_snapshot([], previous_count=4, feeds_ready=True) is False
+
+
+def test_ready_empty_book_clears_stale_cards():
+    assert should_replace_snapshot([], previous_count=4, feeds_ready=True) is True
 
 
 def test_partial_acquisition_does_not_replace_last_good():

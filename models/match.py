@@ -47,6 +47,12 @@ class MatchOdds:
     # carries UNDER; draw_odds is unused and must not enter 1X2 math.
     line: Optional[float] = None
 
+    # Bookmaker market lifecycle, when the feed actually sends one.
+    # None means the feed did not say — that is not treated as finished.
+    event_status: Optional[str] = None
+    in_play: Optional[bool] = None
+    event_id: Optional[str] = None
+
     def __str__(self):
         side_label = f" [{self.side}]" if self.side else ""
         return (

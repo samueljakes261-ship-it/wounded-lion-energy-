@@ -123,7 +123,7 @@ describe("BACK vs LAY UI contract (frontend/src/routes/index.tsx)", () => {
     expect(SOURCE).toMatch(/function BackLayCard/)
     expect(SOURCE).toMatch(/function OpportunityCard/)
     expect(SOURCE).toMatch(/filterOpportunities\(/)
-    expect(SOURCE).toMatch(/keepLastGoodSnapshot\(/)
+    expect(SOURCE).toMatch(/replaceOpportunitySnapshot\(/)
     expect(SOURCE).not.toMatch(/Restarting/)
   })
 

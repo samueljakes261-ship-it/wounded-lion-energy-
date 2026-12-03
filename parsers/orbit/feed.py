@@ -27,6 +27,27 @@ CATALOGUE_REFRESH_SECONDS = 60
 SOCKET_SILENCE_SECONDS = 60
 SUBSCRIBE_YIELD_EVERY = 25
 
+_TERMINAL_MARKET_STATUSES = {
+    "CLOSED",
+    "SETTLED",
+    "COMPLETED",
+    "COMPLETE",
+    "CANCELLED",
+    "CANCELED",
+    "ABANDONED",
+    "VOID",
+    "VOIDED",
+    "ENDED",
+    "SUSPENDED",
+}
+
+
+def _market_status(raw) -> str:
+    definition = raw.get("marketDefinition") if isinstance(raw, dict) else None
+    if not isinstance(definition, dict):
+        return ""
+    return str(definition.get("status") or "").strip().upper()
+
 
 class OrbitFeed:
     """
@@ -421,10 +442,24 @@ class OrbitFeed:
             return []
 
         cache = self._runner_ladders.setdefault(market_id, {})
-        if raw.get("img") is True:
-            # Full image: rc is the complete runner set. Drop cached
-            # ladders for this market so a runner omitted here is a
-            # genuine removal, not "reuse last delta".
+        rc_rows = raw.get("rc") if isinstance(raw.get("rc"), list) else []
+        if _market_status(raw) in _TERMINAL_MARKET_STATUSES:
+            # The book closed or suspended this market. Drop it now so
+            # the last quoted card cannot stay up.
+            self._runner_ladders.pop(market_id, None)
+            self._matches_by_market.pop(market_id, None)
+            self.last_frame_kind = "odds"
+            return []
+        if raw.get("img") is True and not rc_rows:
+            # An image flag with no runners is not a price update and
+            # must not refresh odds freshness or wipe the ladders.
+            self.last_frame_kind = "ignored"
+            return list(self._matches_by_market.get(market_id, []))
+        if raw.get("img") is True and rc_rows:
+            # Full image with runners: rc is the complete runner set.
+            # An img frame with no runners is not a snapshot, so the
+            # cached ladders stay. A runner omitted from a non-empty
+            # image is a genuine removal.
             cache.clear()
             self._full_snapshots += 1
             self._last_full_snapshot_at = time.time()

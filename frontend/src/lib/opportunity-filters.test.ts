@@ -6,6 +6,7 @@ import {
   filterOpportunities,
   includesTurkishBookmaker,
   keepLastGoodSnapshot,
+  replaceOpportunitySnapshot,
   parseOptionalNumber,
 } from "./opportunity-filters"
 
@@ -153,5 +154,13 @@ describe("last-good opportunity snapshot", () => {
 
   it("replaces the previous snapshot with a valid incoming list", () => {
     expect(keepLastGoodSnapshot([backLay], [backBack])).toEqual([backLay])
+  })
+
+  it("replaces cards when the server list is empty", () => {
+    expect(replaceOpportunitySnapshot([], [backBack])).toEqual([])
+  })
+
+  it("keeps the previous cards when the payload is not a list", () => {
+    expect(replaceOpportunitySnapshot(null, [backBack])).toEqual([backBack])
   })
 })
