@@ -335,6 +335,22 @@ def test_a_dropped_debugger_reattaches_while_chrome_stays_up():
     assert excerpt == "DevTools listening on 127.0.0.1:9223"
 
 
+def test_older_live_catalogue_does_not_restore_a_newer_coefficient():
+    from experiments.onwin_vps.collector import adopt_live_book
+    from parsers.onwin.state import OnwinState
+    from tests.test_onwin_state import make_event, make_payload
+
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(2.1, 3.2, 3.4, 10))}))
+    state.apply_update(make_payload({"e1": make_event(odds=(1.55, 4.0, 6.0, 30))}))
+    assert adopt_live_book(
+        state, make_payload({"e1": make_event(odds=(2.1, 3.2, 3.4, 10))})
+    ) is True
+    assert state.get_match_odds()[0].home_odds == 1.55
+    assert state.get_match_odds()[0].draw_odds == 4.0
+    assert state.get_match_odds()[0].away_odds == 6.0
+
+
 def test_a_failed_post_does_not_call_the_vps_down(monkeypatch, capsys):
     import requests
 

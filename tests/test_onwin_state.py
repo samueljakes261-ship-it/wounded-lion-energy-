@@ -612,3 +612,98 @@ def test_live_state_keeps_1x2_and_over_under_2_5_on_separate_rows():
     kept = [row for row in state.get_match_odds() if row.market == "over_under"]
     assert len(kept) == 1
     assert kept[0].line == 2.5
+
+
+def _prices(book):
+    return [
+        (row.home_team, row.away_team, row.market, row.home_odds, row.draw_odds, row.away_odds)
+        for row in book
+    ]
+
+
+def test_prematch_patch_updates_the_catalogue_and_an_older_price_does_not_return():
+    state = OnwinState()
+    opening = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(opening, "snapshot")
+    assert book[0].feed_type == "prematch"
+    assert book[0].home_odds == 1.80
+
+    patched = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.95, 3.30, 4.10, 2000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[2],
+    )
+    book = state.accept_prematch(patched, "update")
+    assert _prices(book) == [("Galatasaray", "Fenerbahce", "1X2", 1.95, 3.30, 4.10)]
+
+    older_patch = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.70, 3.50, 4.80, 1500),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[3],
+    )
+    book = state.accept_prematch(older_patch, "update")
+    assert book[0].home_odds == 1.95
+
+    older_catalogue = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(older_catalogue, "snapshot")
+    assert book[0].home_odds == 1.95
+    assert book[0].draw_odds == 3.30
+    assert book[0].away_odds == 4.10
+
+
+def test_prematch_patch_before_the_catalogue_is_not_published():
+    state = OnwinState()
+    early = make_payload(
+        {"e1": make_event(status="not_started", odds=(2.0, 3.0, 4.0, 5))}
+    )
+    assert state.accept_prematch(early, "update") is None
+
+
+def test_prematch_catalogue_matches_the_parser_coefficients():
+    from parsers.onwin_prematch.parser import parse_prematch
+
+    payload = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(2.15, 3.25, 3.55, 10),
+                home="Besiktas",
+                away="Trabzonspor",
+            )
+        }
+    )
+    parsed = parse_prematch(payload)
+    stored = OnwinState().accept_prematch(payload, "snapshot")
+    assert _prices(stored) == _prices(parsed)

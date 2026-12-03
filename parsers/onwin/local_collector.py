@@ -19,7 +19,7 @@ from parsers.onwin.parser import FOOTBALL_SPORT_ID
 from parsers.onwin.prematch_snapshot import match_to_payload as prematch_to_payload
 from parsers.onwin.remote_snapshot import match_to_payload
 from parsers.onwin.state import OnwinState
-from parsers.onwin_prematch.parser import FINISHED_STATUSES, parse_prematch
+from parsers.onwin_prematch.parser import FINISHED_STATUSES
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INGEST_URL = "https://api.lintonbeautynrb.org/onwin/live"
@@ -381,6 +381,7 @@ def main() -> int:
         return 0
     _claim_pid()
     state = OnwinState()
+    prematch_state = OnwinState()
     box = {"last_post": 0.0, "saw_snapshot": False}
     prematch = {"matches": [], "last_post": 0.0}
     vps_up = probe_vps(_live_ingest_url())
@@ -438,8 +439,8 @@ def main() -> int:
                 lane = "prematch"
             elif owner is None and kind == "snapshot":
                 lane = snapshot_lane(payload) or ""
-            if lane == "prematch" and kind == "snapshot":
-                matches = parse_prematch(payload)
+            if lane == "prematch":
+                matches = prematch_state.accept_prematch(payload, kind)
                 if matches:
                     prematch["matches"] = matches
                     _log(f"prematch odds={len(matches)}")

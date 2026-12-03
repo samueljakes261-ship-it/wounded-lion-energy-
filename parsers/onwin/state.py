@@ -34,6 +34,18 @@ from parsers.onwin.parser import (
     extract_ou_2_5,
 )
 
+# Same cut as the prematch parser: a live or finished event is not a
+# prematch price. An unknown or not-yet-started status stays in the book.
+_PREMATCH_EXCLUDED_STATUSES = {
+    "in_progress",
+    "finished",
+    "ended",
+    "closed",
+    "cancelled",
+    "canceled",
+    "abandoned",
+}
+
 
 @dataclass(frozen=True)
 class OnwinEventState:
@@ -413,12 +425,30 @@ class OnwinState:
 
         return results
 
-    @staticmethod
-    def _state_to_match_odds(state: OnwinEventState) -> MatchOdds | None:
+    def get_prematch_match_odds(self) -> list[MatchOdds]:
+        """Prematch 1X2 and Over/Under 2.5 currently held in this book."""
+        results = []
+        for state in self._events.values():
+            if (state.status or "") in _PREMATCH_EXCLUDED_STATUSES:
+                continue
+            match_odds = self._state_to_match_odds(state, feed_type="prematch", live_only=False)
+            if match_odds is not None:
+                results.append(match_odds)
+            totals = self._ou_to_match_odds(state, feed_type="prematch", live_only=False)
+            if totals is not None:
+                results.append(totals)
+        return results
 
-        # Preserve the existing parser's semantics: only live matches
-        # are surfaced as MatchOdds.
-        if state.status != "in_progress":
+    @staticmethod
+    def _state_to_match_odds(
+        state: OnwinEventState,
+        feed_type: str = "live",
+        live_only: bool = True,
+    ) -> MatchOdds | None:
+
+        # Live reads stay limited to in-play events. Prematch uses the
+        # same stored coefficients for events that have not started.
+        if live_only and state.status != "in_progress":
             return None
 
         if None in (state.home_odds, state.draw_odds, state.away_odds):
@@ -444,11 +474,16 @@ class OnwinState:
             away_odds=state.away_odds,
             start_time=start_time,
             collected_at=datetime.now(timezone.utc),
+            feed_type=feed_type,
         )
 
     @staticmethod
-    def _ou_to_match_odds(state: OnwinEventState) -> MatchOdds | None:
-        if state.status != "in_progress":
+    def _ou_to_match_odds(
+        state: OnwinEventState,
+        feed_type: str = "live",
+        live_only: bool = True,
+    ) -> MatchOdds | None:
+        if live_only and state.status != "in_progress":
             return None
         if state.start_time_ms is None:
             return None
@@ -470,8 +505,58 @@ class OnwinState:
             away_odds=state.ou_under,
             start_time=start_time,
             collected_at=datetime.now(timezone.utc),
+            feed_type=feed_type,
             line=state.ou_line,
         )
+
+    def install_catalogue(self, raw_json) -> list[MatchOdds]:
+        """Take a full prematch catalogue without rolling a newer price back.
+
+        The first catalogue replaces the book. A later one is merged by
+        each outcome's updatedAt, then events the catalogue no longer
+        lists are dropped only when this body is not older than the book.
+        Returns the current prematch quotes, or an empty list when the
+        body has no usable prematch prices (the stored book is left as it was).
+        """
+        trial = OnwinState()
+        trial.load_initial(raw_json)
+        odds = trial.get_prematch_match_odds()
+        if not odds:
+            return []
+        if not self.initialized:
+            self._events = trial._events
+            self.last_version = trial.last_version
+            self.initialized = True
+            return odds
+        previous_version = self.last_version
+        self.apply_update(raw_json)
+        incoming_version = trial.last_version
+        if (
+            incoming_version is None
+            or previous_version is None
+            or incoming_version >= previous_version
+        ):
+            present = set(trial._events)
+            for event_id in list(self._events):
+                if event_id not in present:
+                    del self._events[event_id]
+        return self.get_prematch_match_odds()
+
+    def accept_prematch(self, raw_json, kind: str) -> list[MatchOdds] | None:
+        """Apply one prematch body and return the book to publish.
+
+        A patch that arrives before the first catalogue is ignored so a
+        handful of changed events cannot replace the stored book. None
+        means "leave the stored book alone".
+        """
+        if kind == "snapshot":
+            return self.install_catalogue(raw_json) or None
+        if kind == "update":
+            if not self.initialized:
+                return None
+            self.apply_update(raw_json)
+            return self.get_prematch_match_odds() or None
+        return None
 
     def all_event_ids(self) -> set[str]:
         return set(self._events.keys())

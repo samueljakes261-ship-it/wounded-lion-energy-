@@ -51,7 +51,6 @@ from parsers.onwin.prematch_snapshot import store_local_snapshot as store_premat
 from parsers.onwin.remote_snapshot import peek_stored as peek_live
 from parsers.onwin.remote_snapshot import store_local_snapshot as store_live
 from parsers.onwin.state import OnwinState
-from parsers.onwin_prematch.parser import parse_prematch
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "experiments" / "onwin_vps" / "output"
@@ -333,10 +332,20 @@ def adopt_live_book(state: OnwinState, payload) -> bool:
         if trial.event_count:
             state.apply_update(payload)
         return False
-    state._events = trial._events
-    state.last_version = trial.last_version
-    state.initialized = trial.initialized
-    return bool(incoming) or state.event_count > 0
+    if not state.initialized or not state._events:
+        state._events = trial._events
+        state.last_version = trial.last_version
+        state.initialized = trial.initialized
+        return bool(incoming) or state.event_count > 0
+    # A full line that finishes after a newer patch must not put the
+    # older coefficient back. updatedAt on each outcome decides.
+    state.apply_update(payload)
+    present = set(trial._events)
+    for event_id in list(state._events):
+        if event_id not in present:
+            del state._events[event_id]
+    state.initialized = True
+    return bool(state.get_match_odds()) or state.event_count > 0
 
 
 # A listening port that still refuses a client is a wedged debugger.
@@ -545,6 +554,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
     book = book or CollectionBook()
     lock = _acquire_lock()
     state = OnwinState()
+    prematch_state = OnwinState()
     saw_live = {"ok": False}
     prematch = {"matches": [], "last_post": 0.0}
     live_post = {"last": 0.0}
@@ -698,10 +708,14 @@ def run_forever(book: CollectionBook | None = None) -> int:
         book.note_response()
         lane = resolve_lane(lane, kind, payload)
         book.note_traffic(kind, lane)
-        if lane == "prematch" and kind == "snapshot":
-            matches = parse_prematch(payload)
+        if lane == "prematch":
+            # The prelive page keeps patching coefficients after the
+            # opening catalogue. Publishing only that catalogue left the
+            # dashboard on the prices from the last full line.
+            matches = prematch_state.accept_prematch(payload, kind)
             if not matches:
-                _log(f"prematch snapshot had no 1X2 rows path={_safe_path(url)}")
+                if kind == "snapshot":
+                    _log(f"prematch snapshot had no 1X2 rows path={_safe_path(url)}")
                 _write_status(book)
                 return
             prematch["matches"] = matches
