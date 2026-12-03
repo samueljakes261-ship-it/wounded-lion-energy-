@@ -132,6 +132,10 @@ async def open_orbit_websocket(url, *, ping_interval, ping_timeout):
         "open_timeout": 15,
         "ping_interval": ping_interval,
         "ping_timeout": ping_timeout,
+        # websockets treats a missing proxy as "use HTTP_PROXY". That
+        # default stalls both Orbit handshakes on this host. Direct
+        # mode stays direct. The SOCKS socket below is the only proxy.
+        "proxy": None,
     }
     proxy_url = configured_proxy_url()
     if proxy_url is not None:
@@ -151,7 +155,10 @@ async def open_orbit_websocket(url, *, ping_interval, ping_timeout):
                     timeout=15,
                 )
 
-            connect_kwargs["sock"] = await asyncio.to_thread(_open_socks)
+            sock = await asyncio.to_thread(_open_socks)
+            if hasattr(sock, "setblocking"):
+                sock.setblocking(False)
+            connect_kwargs["sock"] = sock
             connect_kwargs["server_hostname"] = dest_host
         except Exception as exc:
             print(

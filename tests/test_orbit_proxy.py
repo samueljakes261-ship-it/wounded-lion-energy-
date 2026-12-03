@@ -154,7 +154,7 @@ def test_direct_websocket_does_not_pass_proxy(monkeypatch):
             ping_timeout=None,
         )
     )
-    assert "proxy" not in captured
+    assert captured["proxy"] is None
     assert captured["ping_interval"] is None
 
 
