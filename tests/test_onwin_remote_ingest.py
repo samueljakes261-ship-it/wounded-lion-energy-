@@ -226,6 +226,10 @@ def test_snapshot_lane_separates_live_and_prematch():
     assert resolve_lane("", "update", _tree("in_progress")) == "live"
     assert resolve_lane("", "update", mixed) == "both"
     assert resolve_lane("prematch", "update", _tree("in_progress")) == "prematch"
+    priceless = _tree("not_started")
+    del priceless["sports"][FOOTBALL_SPORT_ID]["categories"]["c"]["tournaments"]["t"]["events"]["e"]["diff"]
+    assert resolve_lane("", "update", priceless) == "both"
+    assert resolve_lane("", "update", None) == "live"
 
 
 def test_prematch_ingest_uses_the_same_token_and_stays_out_of_live(snapshot_file, tmp_path, monkeypatch):

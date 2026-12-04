@@ -188,6 +188,11 @@ def resolve_lane(owner_lane: str, kind: str, payload) -> str:
         return "both"
     if len(detected) == 1:
         return next(iter(detected))
+    # A gap often carries only the coefficient that moved, with no
+    # status. Sending that to the live book dropped the prematch price
+    # the dashboard was still showing.
+    if kind == "update" and payload is not None:
+        return "both"
     if kind == "update":
         return "live"
     return ""

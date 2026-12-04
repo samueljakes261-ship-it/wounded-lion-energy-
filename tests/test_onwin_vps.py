@@ -498,6 +498,26 @@ def test_status_file_round_trip(tmp_path, monkeypatch):
     assert payload["cdp_url"].endswith(":9223")
 
 
+def test_a_page_that_is_still_sending_odds_is_not_reloaded():
+    from experiments.onwin_vps.collector import should_reload_quiet_page
+
+    assert should_reload_quiet_page(
+        seconds_since_response=30,
+        seconds_since_reload=600,
+        challenge=False,
+    ) is False
+    assert should_reload_quiet_page(
+        seconds_since_response=181,
+        seconds_since_reload=181,
+        challenge=True,
+    ) is False
+    assert should_reload_quiet_page(
+        seconds_since_response=181,
+        seconds_since_reload=181,
+        challenge=False,
+    ) is True
+
+
 def test_reload_cycles_use_60s_live_and_120s_prematch():
     from experiments.onwin_vps.collector import (
         LIVE_RELOAD_SECONDS,
@@ -524,7 +544,8 @@ def test_reload_cycles_use_60s_live_and_120s_prematch():
     ) is True
     source = (ROOT / "experiments" / "onwin_vps" / "collector.py").read_text(encoding="utf-8")
     assert "page.reload" in source
-    assert "Each odds endpoint is parsed as it arrives." in source
+    assert "replay_saved_feeds" in source
+    assert "should_reload_quiet_page" in source
     assert "CdpFrameFeed" in source
     from experiments.onwin_vps.collector import looks_like_onwin_feed
 

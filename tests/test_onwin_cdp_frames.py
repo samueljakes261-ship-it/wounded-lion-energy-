@@ -68,6 +68,8 @@ def test_attached_sportsbook_frame_gets_network_enabled_on_its_session():
     )
     methods = [(item["method"], item.get("sessionId")) for item in feed.commands]
     assert ("Network.enable", "child") in methods
+    assert ("Network.setCacheDisabled", "child") in methods
+    assert ("Network.setBypassServiceWorker", "child") in methods
     assert ("Runtime.runIfWaitingForDebugger", "child") in methods
     assert feed._session_lane["child"] == "live"
     assert feed.targets_seen == 1
@@ -351,6 +353,46 @@ def test_a_failed_body_read_is_asked_for_once_more():
         }
     )
     assert feed.take()[0]["raw"] == {"sports": {"1": {}}}
+
+
+def test_a_hidden_page_is_asked_again_for_the_odds_request_it_already_made():
+    feed = CdpFrameFeed()
+    feed.alive = True
+    url = (
+        "https://api-onwin-tr--prd--sb.538.lol/rpc/"
+        "sumstats.frontserver.command.get_main_line_gap.erisgaming"
+    )
+    feed.handle_message(
+        {
+            "method": "Network.requestWillBeSent",
+            "sessionId": "iframe",
+            "params": {
+                "request": {
+                    "url": url,
+                    "method": "POST",
+                    "headers": {"x-token": "secret-token", "accept": "application/json"},
+                    "postData": "{\"v\":1}",
+                }
+            },
+        }
+    )
+    feed.replay_saved_feeds()
+    replays = [
+        item
+        for item in feed.commands
+        if item["method"] == "Runtime.evaluate" and "no-store" in item["params"]["expression"]
+    ]
+    assert len(replays) == 1
+    assert replays[0]["sessionId"] == "iframe"
+    assert url in replays[0]["params"]["expression"]
+    assert "secret-token" not in "\n".join(feed.take_noticed())
+    feed.replay_saved_feeds()
+    replays = [
+        item
+        for item in feed.commands
+        if item["method"] == "Runtime.evaluate" and "no-store" in item["params"]["expression"]
+    ]
+    assert len(replays) == 1
 
 
 def test_a_socket_price_is_captured_as_a_gap():

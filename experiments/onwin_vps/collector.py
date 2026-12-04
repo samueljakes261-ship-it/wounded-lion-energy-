@@ -295,6 +295,22 @@ def should_wake_silent_live(
     return seconds_open >= minimum_seconds + done * gap_seconds
 
 
+def should_reload_quiet_page(
+    *,
+    seconds_since_response: float,
+    seconds_since_reload: float,
+    challenge: bool,
+) -> bool:
+    """Reload only after the open page has stopped sending odds.
+
+    A reload on a timer restarts Cloudflare. The last catalogue then
+    stays on the dashboard while the site itself has moved on.
+    """
+    if challenge or seconds_since_response < 180 or seconds_since_reload < 180:
+        return False
+    return True
+
+
 def should_start_reload_cycle(
     *,
     seconds_since_reload: float,
@@ -700,6 +716,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
             # book it belongs to. An untagged repeat used to refresh the
             # live book and leave the prematch prices untouched.
             book.note_response()
+            last_body["at"] = time.time()
             trees = sports_bodies(raw)
             body = trees if len(trees) > 1 else (trees[0] if trees else None)
             resolved = resolve_lane(lane, kind, body) if body is not None else (lane or "")
@@ -736,21 +753,15 @@ def run_forever(book: CollectionBook | None = None) -> int:
                     f"keys={sorted(raw)[:8]} path={_safe_path(url)}"
                 )
             book.note_traffic(kind, lane)
-            fresh = lane or "live"
-            if held.get(fresh):
-                book.note_response()
-                remember(fresh, held[fresh])
-                if fresh == "live":
-                    publish_live(from_network=True)
-                else:
-                    publish_prematch(from_network=True)
-            else:
-                _write_status(book)
+            # This body had no price tree. Republishing the held book
+            # stamped the old coefficients as just collected.
+            _write_status(book)
             return
         # A gap is often several trees in one response. The state merger
         # already walks that list; handing it only the first tree kept
         # every other event on the catalogue price.
         payload = trees if len(trees) > 1 else trees[0]
+        last_body["at"] = time.time()
         book.note_response()
         lane = resolve_lane(lane, kind, payload)
         book.note_traffic(kind, lane)
@@ -896,8 +907,8 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 _log(f"tabs={len(context.pages)} live={book.live_page}")
                 _log(f"prematch tab {book.prematch_page}")
                 _log(
-                    "Live reloads every 60s and prematch every 120s. "
-                    "Each odds endpoint is parsed as it arrives."
+                    "The open sportsbook is asked again for the odds request it already made. "
+                    "A tab is reloaded only after three minutes with no odds body."
                 )
                 _disconnect(playwright)
                 playwright = None
@@ -957,10 +968,29 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 last_heartbeat = started
                 cycles = {"live": started, "prematch": started}
                 saw_challenge = {"live": False, "prematch": False}
+                last_body = {"at": started}
+                # The first catalogue is fetched before this socket is
+                # listening. One reload, with the socket already up,
+                # records the request. Later prices come from asking
+                # for that request again, not from reloading the tab.
+                _pump_frames()
+                if frame_feed is not None and frame_feed.alive:
+                    for lane_name, _page_url, _interval in (
+                        ("live", live_page_url(), LIVE_RELOAD_SECONDS),
+                        ("prematch", prematch_page_url(), PREMATCH_RELOAD_SECONDS),
+                    ):
+                        if frame_feed.reload_lane(lane_name, ""):
+                            _log(f"{lane_name} reload started.")
+                            cycles[lane_name] = time.time()
+                    frame_feed.pump_for(1.0)
+                    _pump_frames()
                 while True:
                     _pump_frames()
                     republish()
                     feed = frame_feed
+                    if feed is not None and feed.alive:
+                        feed.keep_page_awake()
+                        feed.replay_saved_feeds()
                     if feed is not None:
                         if feed.lane_url.get("live"):
                             book.live_page = feed.lane_url["live"]
@@ -975,7 +1005,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                         book.chrome_listening = True
                         book.attached = True
                     now = time.time()
-                    for lane_name, page_url, interval in (
+                    for lane_name, page_url, _interval in (
                         ("live", live_page_url(), LIVE_RELOAD_SECONDS),
                         ("prematch", prematch_page_url(), PREMATCH_RELOAD_SECONDS),
                     ):
@@ -988,9 +1018,9 @@ def run_forever(book: CollectionBook | None = None) -> int:
                                 f"Cloudflare check is on the {lane_name} tab. "
                                 "Leaving that page until it renders."
                             )
-                        if not should_start_reload_cycle(
+                        if not should_reload_quiet_page(
+                            seconds_since_response=now - last_body["at"],
                             seconds_since_reload=now - cycles[lane_name],
-                            interval=interval,
                             challenge=challenge,
                         ):
                             continue

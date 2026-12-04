@@ -15,6 +15,7 @@ import struct
 import time
 from urllib.parse import urlparse
 
+from experiments.onwin_vps.listen import replay_headers
 from parsers.onwin.local_collector import feed_kind, sports_bodies
 
 
@@ -119,6 +120,11 @@ class CdpFrameFeed:
         self._fragments: list[bytes] = []
         self._fragment_opcode = 1
         self._socket_buffers: dict[str, str] = {}
+        # The last odds request each frame already made. Replayed in the
+        # page so a hidden tab keeps receiving prices. Not written out.
+        self._feed_calls: dict[tuple[str, str], dict] = {}
+        self._replay_at: dict[tuple[str, str], float] = {}
+        self._awake_at = 0.0
 
     def connect(self, ws_url: str) -> None:
         parsed = urlparse(ws_url)
@@ -223,6 +229,8 @@ class CdpFrameFeed:
             self._attach(params, parent if isinstance(parent, str) else "")
         elif method == "Target.targetInfoChanged":
             self._target_info(params.get("targetInfo") or {})
+        elif method == "Network.requestWillBeSent":
+            self._remember_feed_request(params, parent if isinstance(parent, str) else "")
         elif method == "Network.responseReceived":
             self._response(params, parent if isinstance(parent, str) else "")
         elif method == "Network.loadingFinished":
@@ -270,6 +278,10 @@ class CdpFrameFeed:
             },
             child,
         )
+        # A service-worker or memory cache kept serving the opening
+        # catalogue after the site had already moved the price.
+        self._command("Network.setCacheDisabled", {"cacheDisabled": True}, child)
+        self._command("Network.setBypassServiceWorker", {"bypass": True}, child)
         self._command(
             "Target.setAutoAttach",
             {
@@ -352,6 +364,64 @@ class CdpFrameFeed:
             self._command(method, params, session_id)
             if not self.alive:
                 return
+
+    def _remember_feed_request(self, params: dict, session_id: str) -> None:
+        request = params.get("request") or {}
+        url = str(request.get("url") or "")
+        kind = feed_kind(url)
+        if not kind or not session_id:
+            return
+        post = request.get("postData")
+        self._feed_calls[(session_id, kind)] = {
+            "url": url,
+            "method": str(request.get("method") or "GET").upper(),
+            "headers": replay_headers(request.get("headers") or {}),
+            "body": post if isinstance(post, str) else None,
+            "kind": kind,
+            "session_id": session_id,
+        }
+
+    def keep_page_awake(self) -> None:
+        """Tell a background tab it is visible so its own poll continues."""
+        now = time.monotonic()
+        if now - self._awake_at < 15:
+            return
+        self._awake_at = now
+        sessions = {session for session in self._lane_page.values() if session}
+        sessions.update(session for session, _kind in self._feed_calls)
+        for session_id in sessions:
+            self._command(
+                "Runtime.evaluate",
+                {"expression": KEEP_AWAKE_JS, "returnByValue": True},
+                session_id,
+            )
+
+    def replay_saved_feeds(self) -> None:
+        """Ask the open document for the odds request it already made.
+
+        A hidden sportsbook stops polling. Reloading it starts Cloudflare
+        and the dashboard stays on the last catalogue. The same request,
+        from the document that already cleared the check, returns the
+        current price.
+        """
+        now = time.monotonic()
+        for key, call in list(self._feed_calls.items()):
+            interval = 4.0 if call.get("kind") == "update" else 45.0
+            if now - self._replay_at.get(key, 0.0) < interval:
+                continue
+            session_id = str(call.get("session_id") or "")
+            if not session_id or not call.get("url"):
+                continue
+            self._replay_at[key] = now
+            self._command(
+                "Runtime.evaluate",
+                {
+                    "expression": feed_replay_expression(call),
+                    "awaitPromise": True,
+                    "returnByValue": True,
+                },
+                session_id,
+            )
 
     def _response(self, params: dict, session_id: str) -> None:
         response = params.get("response") or {}
@@ -531,6 +601,58 @@ class CdpFrameFeed:
                 sock.settimeout(previous)
             except Exception:
                 pass
+
+
+KEEP_AWAKE_JS = """
+(() => {
+  const define = (obj, prop, value) => {
+    try {
+      Object.defineProperty(obj, prop, {
+        configurable: true,
+        get: () => value,
+        set: () => {},
+      });
+    } catch (e) {}
+  };
+  define(Document.prototype, "hidden", false);
+  define(Document.prototype, "visibilityState", "visible");
+  define(document, "hidden", false);
+  define(document, "visibilityState", "visible");
+  try { document.hasFocus = () => true; } catch (e) {}
+  try { document.dispatchEvent(new Event("visibilitychange")); } catch (e) {}
+  return document.visibilityState || "";
+})()
+"""
+
+
+def feed_replay_expression(call: dict) -> str:
+    """Fetch one odds request again from the document that already holds the session.
+
+    cache no-store so Chrome cannot answer with the opening catalogue.
+    The expression is sent only to that document. It is not logged.
+    """
+    spec = json.dumps(
+        {
+            "url": call.get("url") or "",
+            "method": call.get("method") or "GET",
+            "headers": call.get("headers") or {},
+            "body": call.get("body"),
+        }
+    )
+    return (
+        "(async () => {"
+        f" const spec = JSON.parse({json.dumps(spec)});"
+        " const response = await fetch(spec.url, {"
+        " method: spec.method || 'GET',"
+        " headers: spec.headers || {},"
+        " body: spec.body == null ? undefined : spec.body,"
+        " credentials: 'include',"
+        " cache: 'no-store'"
+        " });"
+        " await response.arrayBuffer();"
+        " return response.status;"
+        "})()"
+    )
 
 
 def socket_json(text: str):
