@@ -49,6 +49,7 @@ from parsers.onwin.local_collector import (
 )
 from parsers.onwin.prematch_snapshot import peek_stored as peek_prematch
 from parsers.onwin.prematch_snapshot import store_local_snapshot as store_prematch
+from tools.onwin_feed_diagnostic import record_observation
 from parsers.onwin.remote_snapshot import peek_stored as peek_live
 from parsers.onwin.remote_snapshot import store_local_snapshot as store_live
 from parsers.onwin.state import OnwinState
@@ -697,6 +698,18 @@ def run_forever(book: CollectionBook | None = None) -> int:
         if looks_like_onwin_feed(url):
             book.note_api(_safe_path(url))
 
+    def _observe(kind_name: str, lane_name: str, url: str) -> None:
+        try:
+            record_observation(
+                state,
+                prematch_state,
+                kind=kind_name,
+                lane=lane_name,
+                path=_safe_path(url),
+            )
+        except Exception as exc:
+            _log(f"feed observation skipped ({type(exc).__name__})")
+
     def apply_captured(url: str, raw, lane: str, kind: str | None = None) -> None:
         try:
             _apply_captured(url, raw, lane, kind)
@@ -740,6 +753,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 wrote = True
             if not wrote:
                 _write_status(book)
+            _observe(kind, resolved or lane or "", url)
             return
         seen_payloads.add(key)
         if len(seen_payloads) > 4000:
@@ -788,6 +802,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 publish_prematch(from_network=True)
             elif not live_odds:
                 _write_status(book)
+            _observe(kind, lane, url)
             return
         if lane == "prematch":
             # The prelive page keeps patching coefficients after the
@@ -798,10 +813,12 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 if kind == "snapshot":
                     _log(f"prematch snapshot had no 1X2 rows path={_safe_path(url)}")
                 _write_status(book)
+                _observe(kind, lane, url)
                 return
             prematch["matches"] = matches
             remember("prematch", matches)
             publish_prematch(from_network=True)
+            _observe(kind, lane, url)
             return
         if lane != "live":
             _write_status(book)
@@ -827,6 +844,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 publish_live(from_network=True)
             else:
                 _write_status(book)
+            _observe(kind, lane, url)
             return
         changed = state.apply_update(payload)
         odds = state.get_match_odds()
@@ -837,6 +855,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
             publish_live(from_network=True)
         else:
             _write_status(book)
+        _observe(kind, lane, url)
 
     from playwright.sync_api import sync_playwright
 
