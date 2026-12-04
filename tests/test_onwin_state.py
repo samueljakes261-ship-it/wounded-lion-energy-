@@ -774,6 +774,64 @@ def test_a_partial_outcome_updates_only_that_price():
     assert row.away_odds == 4.50
 
 
+def test_a_price_only_gap_updates_the_catalogue_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    gap = {
+        "diff": {},
+        "scopes": {
+            "normal_time--0": {
+                "markets": {
+                    "score_1x2--nil": {
+                        "outcomes": {
+                            "outcome::p1": {
+                                "coefficient": 1.95,
+                                "updatedAt": 2000,
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    state.apply_update(make_payload({"e1": gap}, versions=[2]))
+    row = state.get_match_odds()[0]
+    assert row.home_team == "Home FC"
+    assert row.away_team == "Away FC"
+    assert row.home_odds == 1.95
+    assert row.draw_odds == 3.40
+    assert row.away_odds == 4.50
+
+    prematch = OnwinState()
+    opening = make_event(status="not_started", odds=(1.80, 3.40, 4.50, 1000))
+    prematch.accept_prematch(make_payload({"e1": opening}), "snapshot")
+    book = prematch.accept_prematch(make_payload({"e1": gap}, versions=[2]), "update")
+    assert book[0].home_team == "Home FC"
+    assert book[0].home_odds == 1.95
+    assert book[0].draw_odds == 3.40
+
+
+def test_a_price_only_gap_for_an_unknown_event_is_not_published():
+    state = OnwinState()
+    gap = {
+        "scopes": {
+            "normal_time--0": {
+                "markets": {
+                    "score_1x2--nil": {
+                        "outcomes": {
+                            "outcome::p1": {"coefficient": 1.95, "updatedAt": 2000},
+                            "outcome::draw": {"coefficient": 3.40, "updatedAt": 2000},
+                            "outcome::p2": {"coefficient": 4.50, "updatedAt": 2000},
+                        }
+                    }
+                }
+            }
+        }
+    }
+    state.load_initial(make_payload({"e1": gap}))
+    assert state.get_match_odds() == []
+
+
 def test_a_catalogue_with_the_same_timestamp_keeps_the_patched_price():
     state = OnwinState()
     opening = make_payload(

@@ -380,9 +380,19 @@ class OnwinState:
     ) -> OnwinEventState | None:
 
         event_fields = extract_event_diff(event)
-
         if event_fields is None:
-            return None
+            # A gap often contains only the coefficient that just moved.
+            # The team names stay on the event already in the book.
+            # Dropping the message here left that event on the catalogue price.
+            raw_diff = event.get("diff") if isinstance(event.get("diff"), dict) else {}
+            event_fields = {
+                "status": raw_diff.get("status"),
+                "start_time_ms": raw_diff.get("startTime"),
+                "home_team": "",
+                "home_team_id": None,
+                "away_team": "",
+                "away_team_id": None,
+            }
 
         home_odds = draw_odds = away_odds = None
         home_updated_at = draw_updated_at = away_updated_at = None
@@ -412,7 +422,7 @@ class OnwinState:
             # a string -- float() below is a no-op for precision, so
             # RAW and PARSED are traced as the same value (unlike
             # BetKanyon, there's no separate raw-string stage here).
-            if None not in (home_odds, draw_odds, away_odds):
+            if None not in (home_odds, draw_odds, away_odds) and event_fields["home_team"]:
                 odds_trace.record(
                     "PARSED",
                     "OnWin",
@@ -424,6 +434,16 @@ class OnwinState:
                     draw_odds,
                     away_odds,
                 )
+
+        if (
+            not event_fields["home_team"]
+            and home_odds is None
+            and draw_odds is None
+            and away_odds is None
+            and ou_over is None
+            and ou_under is None
+        ):
+            return None
 
         return OnwinEventState(
             event_id=event_id,
@@ -522,6 +542,8 @@ class OnwinState:
         # same stored coefficients for events that have not started.
         if live_only and state.status != "in_progress":
             return None
+        if not state.home_team or not state.away_team:
+            return None
         if state.home_locked or state.draw_locked or state.away_locked:
             return None
 
@@ -558,6 +580,8 @@ class OnwinState:
         live_only: bool = True,
     ) -> MatchOdds | None:
         if live_only and state.status != "in_progress":
+            return None
+        if not state.home_team or not state.away_team:
             return None
         if state.ou_over_locked or state.ou_under_locked:
             return None
