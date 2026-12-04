@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from models.markets import TARGET_OU_LINE, parse_ou_line_from_name
 from models.match import MatchOdds
 
 
@@ -13,6 +14,60 @@ FOOTBALL_SPORT_ID = "d6934640-cf1d-11e9-864b-0242ac13000a"
 # the exact same scope/market/outcome path.
 ONWIN_1X2_SCOPE = "normal_time--0"
 ONWIN_1X2_MARKET = "score_1x2--nil"
+_MIN_OU_ODDS = 1.01
+_MAX_OU_ODDS = 100.0
+
+
+def _as_price(raw):
+    """Decimal odds. A comma decimal is the same number, not a different price."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("missing price")
+    if isinstance(raw, str):
+        raw = raw.strip().replace(" ", "").replace(",", ".")
+    return float(raw)
+
+
+def extract_ou_2_5(event: dict) -> tuple[float, float, float, int | None] | None:
+    """Over/Under 2.5 from the same normal_time--0 scope as 1X2.
+
+    Confirmed on saved OnWin trees: market keys such as score_ou--2.5
+    carry outcome::over and outcome::under coefficients. Other lines are
+    left out so they cannot be mixed into the 2.5 book. A tree with no
+    totals market returns None.
+    """
+    markets = (event.get("scopes") or {}).get(ONWIN_1X2_SCOPE, {}).get("markets") or {}
+    if not isinstance(markets, dict):
+        return None
+    for key, market in markets.items():
+        if not isinstance(market, dict):
+            continue
+        outcomes = market.get("outcomes") or {}
+        if not isinstance(outcomes, dict):
+            continue
+        over = outcomes.get("outcome::over") or outcomes.get("over")
+        under = outcomes.get("outcome::under") or outcomes.get("under")
+        if not isinstance(over, dict) or not isinstance(under, dict):
+            continue
+        line = parse_ou_line_from_name(str(key))
+        if line != TARGET_OU_LINE:
+            continue
+        try:
+            over_price = _as_price(over.get("coefficient"))
+            under_price = _as_price(under.get("coefficient"))
+        except (TypeError, ValueError):
+            continue
+        if not (
+            _MIN_OU_ODDS <= over_price <= _MAX_OU_ODDS
+            and _MIN_OU_ODDS <= under_price <= _MAX_OU_ODDS
+        ):
+            continue
+        updated = over.get("updatedAt")
+        try:
+            updated_at = int(updated) if updated is not None else None
+        except (TypeError, ValueError):
+            updated_at = None
+        return line, over_price, under_price, updated_at
+    return None
 
 
 def extract_event_diff(event: dict) -> dict | None:
@@ -90,16 +145,101 @@ def extract_1x2_market(event: dict):
     if None in (home_odds, draw_odds, away_odds):
         return None
 
+    try:
+        home_price = _as_price(home_odds)
+        draw_price = _as_price(draw_odds)
+        away_price = _as_price(away_odds)
+    except (TypeError, ValueError):
+        return None
+
     return (
-        float(home_odds),
-        float(draw_odds),
-        float(away_odds),
+        home_price,
+        draw_price,
+        away_price,
         {
             "p1": home_outcome.get("updatedAt"),
             "draw": draw_outcome.get("updatedAt"),
             "p2": away_outcome.get("updatedAt"),
         },
     )
+
+
+def extract_1x2_present(event: dict) -> dict | None:
+    """Whichever 1X2 prices this body actually carries.
+
+    A gap or socket frame often includes only the outcome that just
+    moved. Requiring all three threw that price away and left the
+    catalogue number in place.
+    """
+    scopes = event.get("scopes") or {}
+    if not isinstance(scopes, dict):
+        return None
+    normal_time = scopes.get(ONWIN_1X2_SCOPE) or {}
+    if not isinstance(normal_time, dict):
+        return None
+    markets = normal_time.get("markets") or {}
+    if not isinstance(markets, dict):
+        return None
+    match_1x2 = markets.get(ONWIN_1X2_MARKET)
+    if not isinstance(match_1x2, dict):
+        return None
+    outcomes = match_1x2.get("outcomes") or {}
+    if not isinstance(outcomes, dict):
+        return None
+    found = {}
+    for key, name in (
+        ("outcome::p1", "p1"),
+        ("outcome::draw", "draw"),
+        ("outcome::p2", "p2"),
+    ):
+        outcome = outcomes.get(key)
+        if not isinstance(outcome, dict):
+            continue
+        raw = outcome.get("coefficient")
+        if raw is None:
+            continue
+        try:
+            price = _as_price(raw)
+        except (TypeError, ValueError):
+            continue
+        found[name] = (price, outcome.get("updatedAt"), bool(outcome.get("locked")))
+    return found or None
+
+
+def extract_ou_present(event: dict) -> dict | None:
+    """Over and under 2.5 prices that this body actually carries.
+
+    One side can move on its own. Requiring both kept the side that
+    changed on the previous price.
+    """
+    markets = (event.get("scopes") or {}).get(ONWIN_1X2_SCOPE, {}).get("markets") or {}
+    if not isinstance(markets, dict):
+        return None
+    for key, market in markets.items():
+        if not isinstance(market, dict):
+            continue
+        if parse_ou_line_from_name(str(key)) != TARGET_OU_LINE:
+            continue
+        outcomes = market.get("outcomes") or {}
+        if not isinstance(outcomes, dict):
+            continue
+        found = {"line": TARGET_OU_LINE}
+        for name, outcome in (
+            ("over", outcomes.get("outcome::over") or outcomes.get("over")),
+            ("under", outcomes.get("outcome::under") or outcomes.get("under")),
+        ):
+            if not isinstance(outcome, dict) or outcome.get("coefficient") is None:
+                continue
+            try:
+                price = _as_price(outcome.get("coefficient"))
+            except (TypeError, ValueError):
+                continue
+            if not _MIN_OU_ODDS <= price <= _MAX_OU_ODDS:
+                continue
+            found[name] = (price, outcome.get("updatedAt"), bool(outcome.get("locked")))
+        if "over" in found or "under" in found:
+            return found
+    return None
 
 
 class OnWinParser:
@@ -147,38 +287,52 @@ class OnWinParser:
                     if event_fields["status"] != "in_progress":
                         continue
 
-                    market = extract_1x2_market(event)
-
-                    if market is None:
-                        continue
-
-                    home_odds, draw_odds, away_odds, _updated_at = market
-
-                    # OnWin timestamps are Unix milliseconds.
                     start_time_ms = event_fields["start_time_ms"]
-
                     if start_time_ms is None:
                         continue
-
                     start_time = datetime.fromtimestamp(
                         start_time_ms / 1000,
                         tz=timezone.utc,
                     )
+                    collected = datetime.now(timezone.utc)
 
-                    matches.append(
-                        MatchOdds(
-                            bookmaker="OnWin",
-                            competition=competition,
-                            sport="football",
-                            market="1X2",
-                            home_team=event_fields["home_team"],
-                            away_team=event_fields["away_team"],
-                            home_odds=home_odds,
-                            draw_odds=draw_odds,
-                            away_odds=away_odds,
-                            start_time=start_time,
-                            collected_at=datetime.now(timezone.utc),
+                    market = extract_1x2_market(event)
+                    if market is not None:
+                        home_odds, draw_odds, away_odds, _updated_at = market
+                        matches.append(
+                            MatchOdds(
+                                bookmaker="OnWin",
+                                competition=competition,
+                                sport="football",
+                                market="1X2",
+                                home_team=event_fields["home_team"],
+                                away_team=event_fields["away_team"],
+                                home_odds=home_odds,
+                                draw_odds=draw_odds,
+                                away_odds=away_odds,
+                                start_time=start_time,
+                                collected_at=collected,
+                            )
                         )
-                    )
+
+                    totals = extract_ou_2_5(event)
+                    if totals is not None:
+                        line, over_odds, under_odds, _updated = totals
+                        matches.append(
+                            MatchOdds(
+                                bookmaker="OnWin",
+                                competition=competition,
+                                sport="football",
+                                market="over_under",
+                                home_team=event_fields["home_team"],
+                                away_team=event_fields["away_team"],
+                                home_odds=over_odds,
+                                draw_odds=0.0,
+                                away_odds=under_odds,
+                                start_time=start_time,
+                                collected_at=collected,
+                                line=line,
+                            )
+                        )
 
         return matches

@@ -25,12 +25,26 @@ traffic (see output/onwin_event_snapshots.json):
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
+from debug import odds_trace
 from models.match import MatchOdds
 from parsers.onwin.parser import (
     FOOTBALL_SPORT_ID,
-    extract_1x2_market,
+    extract_1x2_present,
     extract_event_diff,
+    extract_ou_present,
 )
+
+# Same cut as the prematch parser: a live or finished event is not a
+# prematch price. An unknown or not-yet-started status stays in the book.
+_PREMATCH_EXCLUDED_STATUSES = {
+    "in_progress",
+    "finished",
+    "ended",
+    "closed",
+    "cancelled",
+    "canceled",
+    "abandoned",
+}
 
 
 @dataclass(frozen=True)
@@ -56,6 +70,17 @@ class OnwinEventState:
     home_updated_at: int | None = None
     draw_updated_at: int | None = None
     away_updated_at: int | None = None
+    home_locked: bool = False
+    draw_locked: bool = False
+    away_locked: bool = False
+
+    ou_line: float | None = None
+    ou_over: float | None = None
+    ou_under: float | None = None
+    ou_updated_at: int | None = None
+    ou_under_updated_at: int | None = None
+    ou_over_locked: bool = False
+    ou_under_locked: bool = False
 
 
 class OnwinState:
@@ -79,6 +104,9 @@ class OnwinState:
         # how many events the most recent apply_update() payload
         # actually contained, for terminal status logging.
         self.last_update_event_count: int = 0
+        # Patches that arrive before the first catalogue. They are merged
+        # after that catalogue so a fast gap is not thrown away.
+        self._early_updates: list = []
 
     @property
     def event_count(self) -> int:
@@ -93,29 +121,72 @@ class OnwinState:
         """
 
         events = {}
-
-        self._walk_football(raw_json, events)
+        version = None
+        payloads = self._coerce_update_payloads(raw_json)
+        if not payloads and isinstance(raw_json, dict):
+            payloads = [raw_json]
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            incoming: dict[str, OnwinEventState] = {}
+            self._walk_football(payload, incoming)
+            for event_id, candidate in incoming.items():
+                existing = events.get(event_id)
+                events[event_id] = (
+                    candidate if existing is None else self._merge(existing, candidate)
+                )
+            found = self._extract_version(payload)
+            if found is not None:
+                version = found if version is None else max(version, found)
 
         self._events = events
-        self.last_version = self._extract_version(raw_json)
+        self.last_version = version
         self.initialized = True
 
         return set(events.keys())
 
-    def apply_update(self, raw_json: dict) -> set[str]:
+    def apply_update(self, raw_json, *, allow_equal: bool = True) -> set[str]:
         """
-        Merge a find_event_snapshots.erisgaming payload into local state.
+        Merge a live-update payload into local state.
 
-        Only events present in `raw_json` are examined. Nothing is ever
-        deleted here: an event/market/outcome missing from this payload
-        simply keeps whatever value local state already had.
-
-        Returns the set of event_ids whose stored state actually
-        changed value (new event, or a field genuinely differs from
-        what was already known) so callers can regenerate MatchOdds
-        only for affected events instead of rebuilding everything.
+        Accepts the documented find_event_snapshots object shape
+        (`{"sports": ...}`) and the live get_main_line_gap form, which
+        arrives as a JSON array of the same objects (or of wrapper
+        dicts with a sports/result/data field). A list payload used to
+        raise AttributeError and freeze OnWin odds after the snapshot.
         """
 
+        changed: set[str] = set()
+        for payload in self._coerce_update_payloads(raw_json):
+            changed |= self._apply_one_update(payload, allow_equal=allow_equal)
+        return changed
+
+    @staticmethod
+    def _coerce_update_payloads(raw_json) -> list[dict]:
+        """Unwrap list/result wrappers into dicts that have `sports`."""
+        if raw_json is None:
+            return []
+
+        if isinstance(raw_json, list):
+            payloads: list[dict] = []
+            for item in raw_json:
+                payloads.extend(OnwinState._coerce_update_payloads(item))
+            return payloads
+
+        if not isinstance(raw_json, dict):
+            return []
+
+        if "sports" in raw_json:
+            return [raw_json]
+
+        for key in ("result", "data", "payload", "diff"):
+            inner = raw_json.get(key)
+            if isinstance(inner, (dict, list)):
+                return OnwinState._coerce_update_payloads(inner)
+
+        return [raw_json]
+
+    def _apply_one_update(self, raw_json: dict, *, allow_equal: bool = True) -> set[str]:
         changed: set[str] = set()
 
         incoming: dict[str, OnwinEventState] = {}
@@ -136,7 +207,7 @@ class OnwinState:
 
             existing = self._events.get(event_id)
 
-            merged = self._merge(existing, candidate)
+            merged = self._merge(existing, candidate, allow_equal=allow_equal)
 
             if merged != existing:
                 self._events[event_id] = merged
@@ -152,25 +223,42 @@ class OnwinState:
         self,
         existing: OnwinEventState | None,
         candidate: OnwinEventState,
+        *,
+        allow_equal: bool = True,
     ) -> OnwinEventState:
 
         if existing is None:
             return candidate
 
-        home_odds, home_updated_at = self._pick_newer(
+        home_odds, home_updated_at, took_home = self._pick_newer(
             existing.home_odds, existing.home_updated_at,
             candidate.home_odds, candidate.home_updated_at,
+            allow_equal=allow_equal,
         )
-
-        draw_odds, draw_updated_at = self._pick_newer(
+        draw_odds, draw_updated_at, took_draw = self._pick_newer(
             existing.draw_odds, existing.draw_updated_at,
             candidate.draw_odds, candidate.draw_updated_at,
+            allow_equal=allow_equal,
         )
-
-        away_odds, away_updated_at = self._pick_newer(
+        away_odds, away_updated_at, took_away = self._pick_newer(
             existing.away_odds, existing.away_updated_at,
             candidate.away_odds, candidate.away_updated_at,
+            allow_equal=allow_equal,
         )
+        ou_over, ou_updated_at, took_over = self._pick_newer(
+            existing.ou_over, existing.ou_updated_at,
+            candidate.ou_over, candidate.ou_updated_at,
+            allow_equal=allow_equal,
+        )
+        ou_under, ou_under_updated_at, took_under = self._pick_newer(
+            existing.ou_under, existing.ou_under_updated_at,
+            candidate.ou_under, candidate.ou_under_updated_at,
+            allow_equal=allow_equal,
+        )
+        if (took_over or took_under) and candidate.ou_line is not None:
+            ou_line = candidate.ou_line
+        else:
+            ou_line = existing.ou_line
 
         return replace(
             existing,
@@ -190,10 +278,36 @@ class OnwinState:
             home_updated_at=home_updated_at,
             draw_updated_at=draw_updated_at,
             away_updated_at=away_updated_at,
+            home_locked=candidate.home_locked if took_home else existing.home_locked,
+            draw_locked=candidate.draw_locked if took_draw else existing.draw_locked,
+            away_locked=candidate.away_locked if took_away else existing.away_locked,
+            ou_line=ou_line,
+            ou_over=ou_over,
+            ou_under=ou_under,
+            ou_updated_at=ou_updated_at,
+            ou_under_updated_at=ou_under_updated_at,
+            ou_over_locked=candidate.ou_over_locked if took_over else existing.ou_over_locked,
+            ou_under_locked=candidate.ou_under_locked if took_under else existing.ou_under_locked,
         )
 
     @staticmethod
-    def _pick_newer(old_val, old_ts, new_val, new_ts):
+    def _as_timestamp(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return int(value)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                return int(float(text))
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _pick_newer(old_val, old_ts, new_val, new_ts, *, allow_equal: bool = True):
         """
         Decide whether an incoming outcome value should replace the
         stored one.
@@ -202,21 +316,24 @@ class OnwinState:
           -> keep the old value. This is the ABSENCE RULE.
         - No usable timestamps to compare -> trust the new value, since
           it was still present in a response.
-        - Otherwise only accept the new value if its updatedAt is not
-          older than what's already stored, guarding against an
-          out-of-order/stale response overwriting a newer value.
+        - A live patch may replace an equal timestamp. A later catalogue
+          may not, or it puts the opening price back on top of the patch.
+        - An older timestamp never wins.
         """
 
         if new_val is None:
-            return old_val, old_ts
+            return old_val, OnwinState._as_timestamp(old_ts), False
+
+        old_ts = OnwinState._as_timestamp(old_ts)
+        new_ts = OnwinState._as_timestamp(new_ts)
 
         if old_val is None or old_ts is None or new_ts is None:
-            return new_val, new_ts
+            return new_val, new_ts, True
 
-        if new_ts >= old_ts:
-            return new_val, new_ts
+        if new_ts > old_ts or (allow_equal and new_ts == old_ts):
+            return new_val, new_ts, True
 
-        return old_val, old_ts
+        return old_val, old_ts, False
 
     # ------------------------------------------------------------------
     # Payload walking (shared by load_initial and apply_update)
@@ -248,8 +365,12 @@ class OnwinState:
                         competition,
                     )
 
-                    if state is not None:
-                        out[event_id] = state
+                    if state is None:
+                        continue
+                    existing = out.get(event_id)
+                    out[event_id] = (
+                        state if existing is None else self._merge(existing, state)
+                    )
 
     def _extract_event_state(
         self,
@@ -259,20 +380,70 @@ class OnwinState:
     ) -> OnwinEventState | None:
 
         event_fields = extract_event_diff(event)
-
         if event_fields is None:
-            return None
+            # A gap often contains only the coefficient that just moved.
+            # The team names stay on the event already in the book.
+            # Dropping the message here left that event on the catalogue price.
+            raw_diff = event.get("diff") if isinstance(event.get("diff"), dict) else {}
+            event_fields = {
+                "status": raw_diff.get("status"),
+                "start_time_ms": raw_diff.get("startTime"),
+                "home_team": "",
+                "home_team_id": None,
+                "away_team": "",
+                "away_team_id": None,
+            }
 
         home_odds = draw_odds = away_odds = None
         home_updated_at = draw_updated_at = away_updated_at = None
 
-        market = extract_1x2_market(event)
+        home_locked = draw_locked = away_locked = False
+        market = extract_1x2_present(event)
+
+        ou_line = ou_over = ou_under = ou_updated_at = ou_under_updated_at = None
+        ou_over_locked = ou_under_locked = False
+        totals = extract_ou_present(event)
+        if totals is not None:
+            ou_line = totals.get("line")
+            if "over" in totals:
+                ou_over, ou_updated_at, ou_over_locked = totals["over"]
+            if "under" in totals:
+                ou_under, ou_under_updated_at, ou_under_locked = totals["under"]
 
         if market is not None:
-            home_odds, draw_odds, away_odds, updated_at = market
-            home_updated_at = updated_at.get("p1")
-            draw_updated_at = updated_at.get("draw")
-            away_updated_at = updated_at.get("p2")
+            if "p1" in market:
+                home_odds, home_updated_at, home_locked = market["p1"]
+            if "draw" in market:
+                draw_odds, draw_updated_at, draw_locked = market["draw"]
+            if "p2" in market:
+                away_odds, away_updated_at, away_locked = market["p2"]
+
+            # OnWin's "coefficient" field is already a JSON number, not
+            # a string -- float() below is a no-op for precision, so
+            # RAW and PARSED are traced as the same value (unlike
+            # BetKanyon, there's no separate raw-string stage here).
+            if None not in (home_odds, draw_odds, away_odds) and event_fields["home_team"]:
+                odds_trace.record(
+                    "PARSED",
+                    "OnWin",
+                    event_fields["home_team"],
+                    event_fields["away_team"],
+                    "1X2",
+                    None,
+                    home_odds,
+                    draw_odds,
+                    away_odds,
+                )
+
+        if (
+            not event_fields["home_team"]
+            and home_odds is None
+            and draw_odds is None
+            and away_odds is None
+            and ou_over is None
+            and ou_under is None
+        ):
+            return None
 
         return OnwinEventState(
             event_id=event_id,
@@ -289,6 +460,16 @@ class OnwinState:
             home_updated_at=home_updated_at,
             draw_updated_at=draw_updated_at,
             away_updated_at=away_updated_at,
+            home_locked=home_locked,
+            draw_locked=draw_locked,
+            away_locked=away_locked,
+            ou_line=ou_line,
+            ou_over=ou_over,
+            ou_under=ou_under,
+            ou_updated_at=ou_updated_at,
+            ou_under_updated_at=ou_under_updated_at,
+            ou_over_locked=ou_over_locked,
+            ou_under_locked=ou_under_locked,
         )
 
     @staticmethod
@@ -328,18 +509,42 @@ class OnwinState:
 
         for state in targets:
             match_odds = self._state_to_match_odds(state)
-
             if match_odds is not None:
                 results.append(match_odds)
+            totals = self._ou_to_match_odds(state)
+            if totals is not None:
+                results.append(totals)
 
         return results
 
-    @staticmethod
-    def _state_to_match_odds(state: OnwinEventState) -> MatchOdds | None:
+    def get_prematch_match_odds(self) -> list[MatchOdds]:
+        """Prematch 1X2 and Over/Under 2.5 currently held in this book."""
+        results = []
+        for state in self._events.values():
+            if (state.status or "") in _PREMATCH_EXCLUDED_STATUSES:
+                continue
+            match_odds = self._state_to_match_odds(state, feed_type="prematch", live_only=False)
+            if match_odds is not None:
+                results.append(match_odds)
+            totals = self._ou_to_match_odds(state, feed_type="prematch", live_only=False)
+            if totals is not None:
+                results.append(totals)
+        return results
 
-        # Preserve the existing parser's semantics: only live matches
-        # are surfaced as MatchOdds.
-        if state.status != "in_progress":
+    @staticmethod
+    def _state_to_match_odds(
+        state: OnwinEventState,
+        feed_type: str = "live",
+        live_only: bool = True,
+    ) -> MatchOdds | None:
+
+        # Live reads stay limited to in-play events. Prematch uses the
+        # same stored coefficients for events that have not started.
+        if live_only and state.status != "in_progress":
+            return None
+        if not state.home_team or not state.away_team:
+            return None
+        if state.home_locked or state.draw_locked or state.away_locked:
             return None
 
         if None in (state.home_odds, state.draw_odds, state.away_odds):
@@ -365,7 +570,99 @@ class OnwinState:
             away_odds=state.away_odds,
             start_time=start_time,
             collected_at=datetime.now(timezone.utc),
+            feed_type=feed_type,
         )
+
+    @staticmethod
+    def _ou_to_match_odds(
+        state: OnwinEventState,
+        feed_type: str = "live",
+        live_only: bool = True,
+    ) -> MatchOdds | None:
+        if live_only and state.status != "in_progress":
+            return None
+        if not state.home_team or not state.away_team:
+            return None
+        if state.ou_over_locked or state.ou_under_locked:
+            return None
+        if state.start_time_ms is None:
+            return None
+        if None in (state.ou_line, state.ou_over, state.ou_under):
+            return None
+        start_time = datetime.fromtimestamp(
+            state.start_time_ms / 1000,
+            tz=timezone.utc,
+        )
+        return MatchOdds(
+            bookmaker="OnWin",
+            competition=state.competition,
+            sport="football",
+            market="over_under",
+            home_team=state.home_team,
+            away_team=state.away_team,
+            home_odds=state.ou_over,
+            draw_odds=0.0,
+            away_odds=state.ou_under,
+            start_time=start_time,
+            collected_at=datetime.now(timezone.utc),
+            feed_type=feed_type,
+            line=state.ou_line,
+        )
+
+    def install_catalogue(self, raw_json) -> list[MatchOdds]:
+        """Take a full prematch catalogue without rolling a newer price back.
+
+        The first catalogue replaces the book. A later one is merged by
+        each outcome's updatedAt, then events the catalogue no longer
+        lists are dropped only when this body is not older than the book.
+        Returns the current prematch quotes, or an empty list when the
+        body has no usable prematch prices (the stored book is left as it was).
+        """
+        trial = OnwinState()
+        trial.load_initial(raw_json)
+        odds = trial.get_prematch_match_odds()
+        if not odds:
+            return []
+        if not self.initialized:
+            self._events = trial._events
+            self.last_version = trial.last_version
+            self.initialized = True
+            for earlier in self._early_updates:
+                self.apply_update(earlier)
+            self._early_updates.clear()
+            return self.get_prematch_match_odds() or odds
+        previous_version = self.last_version
+        self.apply_update(raw_json, allow_equal=False)
+        incoming_version = trial.last_version
+        if (
+            incoming_version is None
+            or previous_version is None
+            or incoming_version >= previous_version
+        ):
+            present = set(trial._events)
+            for event_id in list(self._events):
+                if event_id not in present:
+                    del self._events[event_id]
+        return self.get_prematch_match_odds()
+
+    def accept_prematch(self, raw_json, kind: str) -> list[MatchOdds] | None:
+        """Apply one prematch body and return the book to publish.
+
+        A patch that arrives before the first catalogue is ignored so a
+        handful of changed events cannot replace the stored book. None
+        means "leave the stored book alone".
+        """
+        if kind == "snapshot":
+            return self.install_catalogue(raw_json) or None
+        if kind == "update":
+            if not self.initialized:
+                self._early_updates.append(raw_json)
+                if len(self._early_updates) > 50:
+                    del self._early_updates[:-50]
+                return None
+            self.apply_update(raw_json)
+            return self.get_prematch_match_odds() or None
+        return None
 
     def all_event_ids(self) -> set[str]:
         return set(self._events.keys())

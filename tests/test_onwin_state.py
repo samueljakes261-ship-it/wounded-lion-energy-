@@ -166,6 +166,43 @@ def test_update_changes_existing_outcome():
     assert match.away_odds == 3.55
 
 
+def test_apply_update_accepts_list_wrapped_payload():
+    """Live get_main_line_gap responses arrive as a JSON array."""
+    state = OnwinState()
+    state.load_initial(make_payload({
+        "evt-1": make_event(odds=(2.07, 3.30, 3.60, 1000)),
+    }))
+
+    changed = state.apply_update([
+        make_payload(
+            {"evt-1": make_event(odds=(2.09, 3.31, 3.50, 3000))},
+            versions=[3],
+        )
+    ])
+
+    assert changed == {"evt-1"}
+    [match] = state.get_match_odds(["evt-1"])
+    assert match.home_odds == 2.09
+
+
+def test_apply_update_accepts_result_wrapper():
+    state = OnwinState()
+    state.load_initial(make_payload({
+        "evt-1": make_event(odds=(2.07, 3.30, 3.60, 1000)),
+    }))
+
+    changed = state.apply_update({
+        "result": make_payload(
+            {"evt-1": make_event(odds=(2.11, 3.30, 3.40, 4000))},
+            versions=[4],
+        )
+    })
+
+    assert changed == {"evt-1"}
+    [match] = state.get_match_odds(["evt-1"])
+    assert match.home_odds == 2.11
+
+
 # ----------------------------------------------------------------------
 # 4. An update containing only one event does not erase other events
 # ----------------------------------------------------------------------
@@ -542,3 +579,362 @@ def test_real_event_ids_shared_between_main_line_and_snapshots():
     # two feeds share the same event ID space for football events that
     # appear in both captures.
     assert len(shared_ids) > 0
+
+
+def test_live_state_keeps_1x2_and_over_under_2_5_on_separate_rows():
+    event = make_event()
+    event["scopes"]["normal_time--0"]["markets"]["score_ou--2.5"] = {
+        "outcomes": {
+            "outcome::over": {"coefficient": 1.91, "updatedAt": 1000},
+            "outcome::under": {"coefficient": 1.89, "updatedAt": 1000},
+        }
+    }
+    event["scopes"]["normal_time--0"]["markets"]["score_ou--1.5"] = {
+        "outcomes": {
+            "outcome::over": {"coefficient": 1.40, "updatedAt": 1000},
+            "outcome::under": {"coefficient": 2.80, "updatedAt": 1000},
+        }
+    }
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": event}))
+    rows = state.get_match_odds()
+    one = [row for row in rows if row.market == "1X2"]
+    totals = [row for row in rows if row.market == "over_under"]
+    assert len(one) == 1
+    assert len(totals) == 1
+    assert totals[0].line == 2.5
+    assert totals[0].home_odds == 1.91
+    assert totals[0].away_odds == 1.89
+    assert totals[0].draw_odds == 0.0
+
+    bare = make_event(include_market=False, odds=(1.90, 3.40, 4.10, 2000))
+    state.apply_update(make_payload({"e1": bare}, versions=[2]))
+    kept = [row for row in state.get_match_odds() if row.market == "over_under"]
+    assert len(kept) == 1
+    assert kept[0].line == 2.5
+
+
+def _prices(book):
+    return [
+        (row.home_team, row.away_team, row.market, row.home_odds, row.draw_odds, row.away_odds)
+        for row in book
+    ]
+
+
+def test_prematch_patch_updates_the_catalogue_and_an_older_price_does_not_return():
+    state = OnwinState()
+    opening = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(opening, "snapshot")
+    assert book[0].feed_type == "prematch"
+    assert book[0].home_odds == 1.80
+
+    patched = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.95, 3.30, 4.10, 2000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[2],
+    )
+    book = state.accept_prematch(patched, "update")
+    assert _prices(book) == [("Galatasaray", "Fenerbahce", "1X2", 1.95, 3.30, 4.10)]
+
+    older_patch = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.70, 3.50, 4.80, 1500),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[3],
+    )
+    book = state.accept_prematch(older_patch, "update")
+    assert book[0].home_odds == 1.95
+
+    older_catalogue = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(older_catalogue, "snapshot")
+    assert book[0].home_odds == 1.95
+    assert book[0].draw_odds == 3.30
+    assert book[0].away_odds == 4.10
+
+
+def test_prematch_patch_before_the_catalogue_is_not_published():
+    state = OnwinState()
+    early = make_payload(
+        {"e1": make_event(status="not_started", odds=(2.0, 3.0, 4.0, 5))}
+    )
+    assert state.accept_prematch(early, "update") is None
+
+
+def test_a_gap_list_updates_every_event_not_only_the_first():
+    state = OnwinState()
+    first = make_event(
+        status="not_started",
+        odds=(1.80, 3.40, 4.50, 1000),
+        home="Galatasaray",
+        away="Fenerbahce",
+    )
+    second = make_event(
+        status="not_started",
+        odds=(2.10, 3.20, 3.60, 1000),
+        home="Besiktas",
+        away="Trabzonspor",
+    )
+    catalogue = [
+        make_payload({"e1": first}, versions=[1]),
+        make_payload({"e2": second}, versions=[1]),
+    ]
+    book = state.accept_prematch(catalogue, "snapshot")
+    assert {row.home_team: row.home_odds for row in book} == {
+        "Galatasaray": 1.80,
+        "Besiktas": 2.10,
+    }
+    gap = [
+        make_payload(
+            {"e2": make_event(
+                status="not_started",
+                odds=(2.40, 3.05, 3.10, 2500),
+                home="Besiktas",
+                away="Trabzonspor",
+            )},
+            versions=[4],
+        )
+    ]
+    book = state.accept_prematch(gap, "update")
+    prices = {row.home_team: row.home_odds for row in book}
+    assert prices["Besiktas"] == 2.40
+    assert prices["Galatasaray"] == 1.80
+
+
+def test_a_gap_that_arrives_before_the_catalogue_is_kept():
+    state = OnwinState()
+    early = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.95, 3.30, 4.10, 2000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[2],
+    )
+    assert state.accept_prematch(early, "update") is None
+    opening = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(1.80, 3.40, 4.50, 1000),
+                home="Galatasaray",
+                away="Fenerbahce",
+            )
+        },
+        versions=[1],
+    )
+    book = state.accept_prematch(opening, "snapshot")
+    assert book[0].home_odds == 1.95
+
+
+def test_a_partial_outcome_updates_only_that_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    patch = make_event(odds=(1.95, 3.40, 4.50, 2000))
+    outcomes = patch["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]
+    del outcomes["outcome::draw"]
+    del outcomes["outcome::p2"]
+    state.apply_update(make_payload({"e1": patch}, versions=[2]))
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.95
+    assert row.draw_odds == 3.40
+    assert row.away_odds == 4.50
+
+
+def test_a_price_only_gap_updates_the_catalogue_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    gap = {
+        "diff": {},
+        "scopes": {
+            "normal_time--0": {
+                "markets": {
+                    "score_1x2--nil": {
+                        "outcomes": {
+                            "outcome::p1": {
+                                "coefficient": 1.95,
+                                "updatedAt": 2000,
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    state.apply_update(make_payload({"e1": gap}, versions=[2]))
+    row = state.get_match_odds()[0]
+    assert row.home_team == "Home FC"
+    assert row.away_team == "Away FC"
+    assert row.home_odds == 1.95
+    assert row.draw_odds == 3.40
+    assert row.away_odds == 4.50
+
+    prematch = OnwinState()
+    opening = make_event(status="not_started", odds=(1.80, 3.40, 4.50, 1000))
+    prematch.accept_prematch(make_payload({"e1": opening}), "snapshot")
+    book = prematch.accept_prematch(make_payload({"e1": gap}, versions=[2]), "update")
+    assert book[0].home_team == "Home FC"
+    assert book[0].home_odds == 1.95
+    assert book[0].draw_odds == 3.40
+
+
+def test_a_price_only_gap_for_an_unknown_event_is_not_published():
+    state = OnwinState()
+    gap = {
+        "scopes": {
+            "normal_time--0": {
+                "markets": {
+                    "score_1x2--nil": {
+                        "outcomes": {
+                            "outcome::p1": {"coefficient": 1.95, "updatedAt": 2000},
+                            "outcome::draw": {"coefficient": 3.40, "updatedAt": 2000},
+                            "outcome::p2": {"coefficient": 4.50, "updatedAt": 2000},
+                        }
+                    }
+                }
+            }
+        }
+    }
+    state.load_initial(make_payload({"e1": gap}))
+    assert state.get_match_odds() == []
+
+
+def test_a_catalogue_with_the_same_timestamp_keeps_the_patched_price():
+    state = OnwinState()
+    opening = make_payload(
+        {"e1": make_event(status="not_started", odds=(1.80, 3.40, 4.50, 1000))},
+        versions=[1],
+    )
+    state.accept_prematch(opening, "snapshot")
+    patched = make_payload(
+        {"e1": make_event(status="not_started", odds=(1.95, 3.40, 4.50, 1000))},
+        versions=[2],
+    )
+    state.accept_prematch(patched, "update")
+    replayed = state.accept_prematch(opening, "snapshot")
+    assert replayed[0].home_odds == 1.95
+
+
+def test_a_string_timestamp_replaces_an_older_number():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    patch = make_event(odds=(1.95, 3.40, 4.50, 1000))
+    for outcome in patch["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"].values():
+        outcome["updatedAt"] = "2000"
+    state.apply_update(make_payload({"e1": patch}, versions=[2]))
+    assert state.get_match_odds()[0].home_odds == 1.95
+
+
+def test_a_comma_decimal_is_the_same_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    patch = make_event(odds=(1.95, 3.40, 4.50, 2000))
+    outcomes = patch["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]
+    outcomes["outcome::p1"]["coefficient"] = "1,95"
+    state.apply_update(make_payload({"e1": patch}, versions=[2]))
+    assert state.get_match_odds()[0].home_odds == 1.95
+
+
+def test_a_locked_price_is_not_published_until_it_opens():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    locked = make_event(odds=(1.70, 3.40, 4.50, 2000))
+    locked["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]["outcome::p1"]["locked"] = True
+    state.apply_update(make_payload({"e1": locked}, versions=[2]))
+    assert state.get_match_odds() == []
+    opened = make_event(odds=(1.72, 3.40, 4.50, 3000))
+    state.apply_update(make_payload({"e1": opened}, versions=[3]))
+    assert state.get_match_odds()[0].home_odds == 1.72
+
+
+def test_one_totals_side_moves_without_copying_the_other():
+    event = make_event(status="not_started", odds=(1.80, 3.40, 4.50, 1000))
+    event["scopes"]["normal_time--0"]["markets"]["score_ou--2.5"] = {
+        "outcomes": {
+            "outcome::over": {"coefficient": 1.91, "updatedAt": 1000},
+            "outcome::under": {"coefficient": 1.89, "updatedAt": 1000},
+        }
+    }
+    state = OnwinState()
+    state.accept_prematch(make_payload({"e1": event}), "snapshot")
+    moved = make_event(status="not_started", include_market=False)
+    moved["scopes"]["normal_time--0"] = {
+        "markets": {
+            "score_ou--2.5": {
+                "outcomes": {
+                    "outcome::over": {"coefficient": 2.05, "updatedAt": 2500},
+                }
+            }
+        }
+    }
+    book = state.accept_prematch(make_payload({"e1": moved}, versions=[2]), "update")
+    totals = [row for row in book if row.market == "over_under"]
+    assert totals[0].home_odds == 2.05
+    assert totals[0].away_odds == 1.89
+
+
+def test_two_trees_in_one_catalogue_keep_the_newer_price():
+    newer = make_payload({"e1": make_event(odds=(1.95, 3.40, 4.50, 2000))}, versions=[2])
+    older = make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}, versions=[1])
+    state = OnwinState()
+    state.load_initial([newer, older])
+    assert state.get_match_odds()[0].home_odds == 1.95
+
+
+def test_a_diff_wrapper_still_exposes_the_sports_tree():
+    from parsers.onwin.local_collector import sports_bodies
+
+    tree = make_payload({"e1": make_event()})
+    found = sports_bodies({"diff": tree})
+    assert found == [tree]
+
+
+def test_prematch_catalogue_matches_the_parser_coefficients():
+    from parsers.onwin_prematch.parser import parse_prematch
+
+    payload = make_payload(
+        {
+            "e1": make_event(
+                status="not_started",
+                odds=(2.15, 3.25, 3.55, 10),
+                home="Besiktas",
+                away="Trabzonspor",
+            )
+        }
+    )
+    parsed = parse_prematch(payload)
+    stored = OnwinState().accept_prematch(payload, "snapshot")
+    assert _prices(stored) == _prices(parsed)

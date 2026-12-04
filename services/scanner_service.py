@@ -1,4 +1,4 @@
-from engine.match_finder import MatchFinder
+from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
 from engine.best_odds_selector import BestOddsSelector
 from engine.arbitrage_detector import ArbitrageDetector
 from engine.stake_calculator import StakeCalculator
@@ -30,7 +30,7 @@ class ScannerService:
 
         print(f"Incoming MatchOdds : {len(matches)}")
 
-        matched_events = self.match_finder.find(matches)
+        matched_events = self.match_finder.find(quotes_for_cross_book_groups(matches))
 
         print(f"Matched Events : {len(matched_events)}")
         print()
