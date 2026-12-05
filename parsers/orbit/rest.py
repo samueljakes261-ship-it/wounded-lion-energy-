@@ -42,10 +42,14 @@ def _download_page(page, sports):
         if is_country_block(response.status_code, response.text or ""):
             raise OrbitAccessError("geo_blocked", 403, "cloudfront_country")
     except requests.RequestException as exc:
+        detail = type(exc).__name__
+        message = str(exc)
+        if message.startswith("Orbit proxy connection failed"):
+            detail = message
         raise OrbitAccessError(
             "network",
             None,
-            type(exc).__name__,
+            detail,
         ) from exc
 
     try:

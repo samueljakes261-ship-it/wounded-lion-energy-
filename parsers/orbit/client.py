@@ -10,6 +10,7 @@ from config import ORBIT_COOKIES
 from parsers.orbit.proxy import (
     log_acquisition_mode,
     proxy_urls,
+    python_socks_url,
     reached_http_response,
 )
 
@@ -179,7 +180,7 @@ async def _connect_through_proxy(url, proxy_url, connect_kwargs):
     from python_socks.sync import Proxy
 
     def _open_socks():
-        return Proxy.from_url(proxy_url).connect(
+        return Proxy.from_url(python_socks_url(proxy_url)).connect(
             dest_host,
             dest_port,
             timeout=15,

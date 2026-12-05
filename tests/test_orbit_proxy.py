@@ -222,7 +222,7 @@ def test_proxy_credentials_never_appear_in_logs(monkeypatch, capsys):
     monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
     log_acquisition_mode()
     out = capsys.readouterr().out
-    assert "Orbit acquisition using SOCKS5 proxy" in out
+    assert "Orbit acquisition using proxy scheme socks5" in out
     assert "proxy-user" not in out
     assert "s3cret-pass" not in out
     assert AUTH_PROXY not in out
@@ -381,6 +381,170 @@ def test_http_rejection_does_not_hide_behind_a_direct_retry(monkeypatch):
         )
     assert len(calls) == 1
     assert "sock" in calls[0]
+
+
+def test_blank_process_env_uses_the_dotenv_proxy(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'ORBIT_SOCKS5_PROXY="socks5://proxy-user:s3cret-pass@203.0.113.10:1080"\n'
+    )
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", "   ")
+    monkeypatch.delenv("ORBIT_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.setattr(
+        "parsers.orbit.proxy._env_file_paths",
+        lambda: [env_file],
+    )
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        response = Mock()
+        response.json.return_value = {"ok": True}
+        response.raise_for_status.return_value = None
+        response.status_code = 200
+        response.text = "{}"
+        return response
+
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
+    assert orbit_rest._download_page(0, [1]) == {"ok": True}
+    assert captured["proxies"] == {"http": AUTH_PROXY, "https": AUTH_PROXY}
+
+
+def test_other_proxy_name_in_dotenv_is_used(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env.local"
+    env_file.write_text("ORBIT_EGRESS_PROXY=socks5://203.0.113.10:1080\n")
+    monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
+    monkeypatch.delenv("ORBIT_PROXY", raising=False)
+    monkeypatch.delenv("ORBIT_EGRESS_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.setattr(
+        "parsers.orbit.proxy._env_file_paths",
+        lambda: [env_file],
+    )
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        response = Mock()
+        response.status_code = 200
+        response.text = "{}"
+        return response
+
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
+    orbit_rest._download_page(0, [1])
+    assert captured["proxies"] == {
+        "http": "socks5://203.0.113.10:1080",
+        "https": "socks5://203.0.113.10:1080",
+    }
+
+
+def test_socks_post_asks_the_proxy_to_resolve_orbit(monkeypatch):
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import python_socks.sync as socks_sync
+
+    from parsers.orbit.proxy import _post_once
+
+    payload = b'{"ok": true}'
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            seen["body"] = self.rfile.read(length)
+            seen["path"] = self.path
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    class FakeProxy:
+        @classmethod
+        def from_url(cls, url):
+            seen["proxy_url"] = url
+            return cls()
+
+        def connect(self, host, dest_port, timeout=None):
+            seen["dest"] = (host, dest_port)
+            return socket.create_connection(("127.0.0.1", port), timeout=5)
+
+    monkeypatch.setattr(socks_sync, "Proxy", FakeProxy)
+    proxy = "socks5h://proxy-user:s3cret-pass@203.0.113.10:1080"
+    try:
+        response = _post_once(
+            f"http://www.orbitxch.com:{port}/customer/api/inplay/highlights?page=0",
+            json={"eventTypeIds": [1]},
+            headers={"Content-Type": "application/json"},
+            timeout=5,
+            proxies={"http": proxy, "https": proxy},
+        )
+    finally:
+        server.shutdown()
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert seen["dest"] == ("www.orbitxch.com", port)
+    assert seen["proxy_url"].startswith("socks5://")
+    assert not seen["proxy_url"].startswith("socks5h://")
+    assert seen["path"] == "/customer/api/inplay/highlights?page=0"
+    assert b"eventTypeIds" in seen["body"]
+
+
+def test_proxy_failure_status_does_not_include_the_proxy_url(monkeypatch):
+    from parsers.orbit.proxy import post_json
+
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    monkeypatch.delenv("ORBIT_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+
+    def fake_post(url, **kwargs):
+        raise requests.ConnectionError(
+            "socks5://proxy-user:s3cret-pass@203.0.113.10:1080 timed out"
+        )
+
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
+    with pytest.raises(requests.ConnectionError) as exc:
+        post_json("https://www.orbitxch.com/customer/api", json={}, headers={}, timeout=5)
+    text = str(exc.value)
+    assert text.startswith("Orbit proxy connection failed")
+    assert "s3cret-pass" not in text
+    assert "proxy-user" not in text
+    assert "203.0.113.10" not in text
+
+
+def test_live_status_reports_the_proxy_failure(monkeypatch):
+    from parsers.orbit.access import OrbitAccessError
+
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.setattr(
+        "parsers.orbit.proxy._post_once",
+        Mock(side_effect=requests.ConnectionError("ProxyTimeoutError")),
+    )
+    with pytest.raises(OrbitAccessError) as exc:
+        orbit_rest._download_page(0, [1])
+    assert "Orbit proxy connection failed" in str(exc.value)
+    assert "s3cret-pass" not in str(exc.value)
 
 
 def test_existing_rest_403_still_classified(monkeypatch):
