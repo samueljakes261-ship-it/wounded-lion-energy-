@@ -8,8 +8,8 @@ import websockets
 
 from config import ORBIT_COOKIES
 from parsers.orbit.proxy import (
-    configured_proxy_url,
     log_acquisition_mode,
+    proxy_urls,
     reached_http_response,
 )
 
@@ -137,21 +137,38 @@ async def open_orbit_websocket(url, *, ping_interval, ping_timeout):
         # mode stays direct. The SOCKS socket below is the only proxy.
         "proxy": None,
     }
-    proxy_url = configured_proxy_url()
-    if proxy_url is not None:
-        try:
-            return await _connect_through_socks(url, proxy_url, connect_kwargs)
-        except Exception as exc:
-            if reached_http_response(exc):
-                raise
-            print(
-                "[ORBIT] SOCKS5 proxy connection failed "
-                f"({type(exc).__name__}); trying a direct connection"
-            )
+    proxies = proxy_urls()
+    if proxies:
+        last_error: Exception | None = None
+        for proxy_url in proxies:
+            try:
+                return await _connect_through_proxy(url, proxy_url, connect_kwargs)
+            except Exception as exc:
+                status = _http_status(exc)
+                if status is not None and status != 403:
+                    raise
+                last_error = exc
+                print(
+                    "[ORBIT] proxy connection failed "
+                    f"({type(exc).__name__})"
+                )
+        if last_error is not None:
+            raise last_error
     return await websockets.connect(url, **connect_kwargs)
 
 
-async def _connect_through_socks(url, proxy_url, connect_kwargs):
+def _http_status(exc: BaseException):
+    if not reached_http_response(exc):
+        return None
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+async def _connect_through_proxy(url, proxy_url, connect_kwargs):
     """Open the SockJS socket through ORBIT_SOCKS5_PROXY.
 
     The socket is closed if the handshake fails so a retry cannot leak it.

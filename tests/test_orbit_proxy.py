@@ -73,8 +73,9 @@ def test_prematch_http_receives_proxy(monkeypatch):
 
 def test_direct_http_does_not_pass_proxies(monkeypatch):
     monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
-    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
     captured = {}
 
     def fake_post(url, **kwargs):
@@ -88,6 +89,28 @@ def test_direct_http_does_not_pass_proxies(monkeypatch):
     monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
     orbit_rest._download_page(0, [1])
     assert captured["proxies"] is None
+
+
+def test_process_proxy_is_used_when_socks_is_unset(monkeypatch):
+    monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://203.0.113.10:8888")
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(kwargs)
+        response = Mock()
+        response.json.return_value = {"ok": True}
+        response.raise_for_status.return_value = None
+        response.status_code = 200
+        response.text = "{}"
+        return response
+
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
+    assert orbit_rest._download_page(0, [1]) == {"ok": True}
+    assert captured["proxies"] == {
+        "http": "http://203.0.113.10:8888",
+        "https": "http://203.0.113.10:8888",
+    }
 
 
 def test_configured_proxy_opens_socks_socket_for_websocket(monkeypatch):
@@ -233,8 +256,9 @@ def test_proxy_connect_failure_message_has_no_credentials(monkeypatch, capsys):
     assert "proxy-user" not in out
 
 
-def test_socks_http_failure_retries_a_direct_connection(monkeypatch):
+def test_socks_failure_tries_the_process_proxy_before_giving_up(monkeypatch):
     monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    monkeypatch.setenv("HTTPS_PROXY", "http://203.0.113.10:8888")
     calls = []
 
     def fake_post(url, **kwargs):
@@ -245,19 +269,45 @@ def test_socks_http_failure_retries_a_direct_connection(monkeypatch):
         response.json.return_value = {"ok": True}
         response.raise_for_status.return_value = None
         response.status_code = 200
+        response.text = "{}"
         return response
 
     monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
     assert orbit_rest._download_page(0, [1]) == {"ok": True}
     assert calls[0] == {"http": AUTH_PROXY, "https": AUTH_PROXY}
-    assert calls[1] is None
+    assert calls[1]["https"] == "http://203.0.113.10:8888"
 
 
-def test_socks_websocket_failure_retries_direct(monkeypatch):
+def test_country_block_is_not_called_an_expired_session(monkeypatch):
+    monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    response = Mock()
+    response.status_code = 403
+    response.text = (
+        "<HTML><H1>403 ERROR</H1>"
+        "<H2>The request could not be satisfied.</H2>"
+        "The Amazon CloudFront distribution is configured to block access from your country."
+    )
+    response.raise_for_status.side_effect = requests.HTTPError(response=response)
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", lambda *a, **k: response)
+    from parsers.orbit.access import OrbitAccessError
+
+    with pytest.raises(OrbitAccessError) as exc:
+        orbit_rest._download_page(0, [1])
+    assert exc.value.category == "geo_blocked"
+    assert exc.value.http_status == 403
+
+
+def test_socks_websocket_failure_does_not_fall_back_to_the_blocked_direct_path(monkeypatch):
     import sys
     import types
 
     monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
     calls = []
 
     class FakeSyncProxy:
@@ -279,16 +329,15 @@ def test_socks_websocket_failure_retries_direct(monkeypatch):
         return object()
 
     monkeypatch.setattr("parsers.orbit.client.websockets.connect", fake_connect)
-    asyncio.run(
-        open_orbit_websocket(
-            "wss://www.orbitxch.com/customer/ws/multiple-market-prices/001/abcd1234/websocket",
-            ping_interval=20,
-            ping_timeout=20,
+    with pytest.raises(OSError, match="proxy refused"):
+        asyncio.run(
+            open_orbit_websocket(
+                "wss://www.orbitxch.com/customer/ws/multiple-market-prices/001/abcd1234/websocket",
+                ping_interval=20,
+                ping_timeout=20,
+            )
         )
-    )
-    assert len(calls) == 1
-    assert "sock" not in calls[0]
-    assert calls[0]["proxy"] is None
+    assert calls == []
 
 
 def test_http_rejection_does_not_hide_behind_a_direct_retry(monkeypatch):

@@ -48,15 +48,60 @@ def redact_proxy_url(url: str) -> str:
     return f"{parsed.scheme}://{host}:{port}"
 
 
+def _clean_env(name: str) -> str:
+    raw = (os.environ.get(name) or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    return raw
+
+
+def proxy_urls() -> list[str]:
+    """Proxies that can exit in a country CloudFront allows.
+
+    ORBIT_SOCKS5_PROXY wins. The process proxy is the fallback the VPS
+    already uses for other egress. Direct is not in this list: Orbit's
+    CloudFront distribution rejects this server's country.
+    """
+    urls: list[str] = []
+    socks = configured_proxy_url()
+    if socks:
+        urls.append(socks)
+    for name in (
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ):
+        raw = _clean_env(name)
+        if raw and raw not in urls:
+            urls.append(raw)
+            break
+    return urls
+
+
 def log_acquisition_mode() -> None:
     global _logged_mode
     if _logged_mode:
         return
     _logged_mode = True
-    if configured_proxy_url() is None:
+    urls = proxy_urls()
+    if not urls:
         print("[ORBIT] Orbit acquisition using direct connection")
         return
-    print("[ORBIT] Orbit acquisition using SOCKS5 proxy")
+    if configured_proxy_url():
+        print("[ORBIT] Orbit acquisition using SOCKS5 proxy")
+        return
+    print("[ORBIT] Orbit acquisition using the process proxy")
+
+
+def is_country_block(status_code: int, body: str) -> bool:
+    """CloudFront's country block. It is not an expired Orbit session."""
+    if status_code != 403 or not isinstance(body, str):
+        return False
+    sample = body[:1200].lower()
+    return "block access from your country" in sample
 
 
 def requests_proxies() -> dict[str, str] | None:
@@ -83,25 +128,34 @@ def _post_once(url, *, json, headers, timeout, proxies):
 def post_json(url, *, json, headers, timeout):
     """POST an Orbit catalogue request.
 
-    The process HTTP_PROXY is never used. A configured SOCKS proxy is
-    tried first. If that connection fails, the same request is sent
-    directly so a dead proxy cannot keep both workers down.
+    A direct connection from this server is rejected by CloudFront's
+    country rule. Try each configured proxy first. A dead proxy, or a
+    proxy whose exit is itself country-blocked, does not hide the next
+    proxy. Direct is only used when no proxy is configured.
     """
-    proxies = requests_proxies()
-    if proxies is not None:
+    log_acquisition_mode()
+    last_response = None
+    for proxy in proxy_urls():
         try:
-            return _post_once(
+            response = _post_once(
                 url,
                 json=json,
                 headers=headers,
                 timeout=timeout,
-                proxies=proxies,
+                proxies={"http": proxy, "https": proxy},
             )
         except requests.RequestException as exc:
-            print(
-                "[ORBIT] SOCKS5 proxy request failed "
-                f"({type(exc).__name__}); trying a direct connection"
-            )
+            print(f"[ORBIT] proxy request failed ({type(exc).__name__})")
+            continue
+        if is_country_block(response.status_code, getattr(response, "text", "") or ""):
+            print("[ORBIT] proxy exit is blocked by CloudFront country rules")
+            last_response = response
+            continue
+        return response
+    if proxy_urls():
+        if last_response is not None:
+            return last_response
+        raise requests.ConnectionError("Orbit proxy connection failed")
     return _post_once(
         url,
         json=json,

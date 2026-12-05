@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import ORBIT_COOKIES, ORBIT_CSRF_TOKEN
 from models.markets import TARGET_OU_LINE, parse_ou_line_from_name
-from parsers.orbit.proxy import post_json
+from parsers.orbit.proxy import is_country_block, post_json
 
 BASE_URL = "https://www.orbitxch.com"
 SOCCER_EVENT_TYPE = 1
@@ -144,9 +144,10 @@ def _post_page(tab, page):
                 headers=HEADERS,
                 timeout=REQUEST_TIMEOUT,
             )
+            if is_country_block(response.status_code, response.text or ""):
+                raise RuntimeError("HTTP 403 CloudFront blocked this country")
             if response.status_code >= 400:
-                body = response.text[:180].replace("\n", " ")
-                raise RuntimeError(f"HTTP {response.status_code} {body}")
+                raise RuntimeError(f"HTTP {response.status_code}")
             return response.json()
         except Exception as exc:
             last_error = exc

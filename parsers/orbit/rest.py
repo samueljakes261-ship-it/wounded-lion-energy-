@@ -3,7 +3,7 @@ from requests import HTTPError
 
 from config import ORBIT_COOKIES, ORBIT_CSRF_TOKEN
 from parsers.orbit.access import OrbitAccessError, classify_http_status
-from parsers.orbit.proxy import post_json
+from parsers.orbit.proxy import is_country_block, post_json
 
 BASE_URL = "https://www.orbitxch.com"
 
@@ -39,6 +39,8 @@ def _download_page(page, sports):
             headers=HEADERS,
             timeout=20,
         )
+        if is_country_block(response.status_code, response.text or ""):
+            raise OrbitAccessError("geo_blocked", 403, "cloudfront_country")
     except requests.RequestException as exc:
         raise OrbitAccessError(
             "network",
