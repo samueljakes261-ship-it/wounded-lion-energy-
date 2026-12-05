@@ -226,7 +226,7 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
     return _store_body(body, now or datetime.now(timezone.utc))
 
 
-def store_local_snapshot(matches, now: datetime | None = None) -> dict:
+def store_local_snapshot(matches, now: datetime | None = None, *, allow_empty: bool = False) -> dict:
     """Write live odds from a collector on this machine. No ingest token."""
     current_time = now or datetime.now(timezone.utc)
     rows = []
@@ -236,7 +236,16 @@ def store_local_snapshot(matches, now: datetime | None = None) -> dict:
         except Exception:
             continue
     if not rows:
-        return {"accepted": False, "reason": "no matches"}
+        if not allow_empty:
+            return {"accepted": False, "reason": "no matches"}
+        stored = {
+            "collected_at": _iso(current_time),
+            "received_at": _iso(current_time),
+            "count": 0,
+            "matches": [],
+        }
+        _write(stored)
+        return {"accepted": True, "count": 0, "collected_at": stored["collected_at"]}
     return _store_body({"matches": rows}, current_time, force=True)
 
 

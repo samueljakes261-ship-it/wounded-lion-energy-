@@ -335,6 +335,18 @@ class CdpFrameFeed:
         self._remember_page(lane, url, str(info.get("title") or ""))
         self.last_target_url = url
 
+    def forget_lane_feeds(self, lane: str) -> None:
+        """Drop the odds request saved for one tab.
+
+        Reloading the page and then repeating that request fetches the
+        catalogue from the day the tab was opened.
+        """
+        for key in list(self._feed_calls):
+            session_id = key[0]
+            if self._lane_of(session_id) == lane or self._session_lane.get(session_id) == lane:
+                self._feed_calls.pop(key, None)
+                self._replay_at.pop(key, None)
+
     def reload_lane(self, lane: str, url: str = "") -> bool:
         """Reload one sportsbook page without waiting for Playwright.
 
@@ -342,6 +354,7 @@ class CdpFrameFeed:
         reading. Waiting on the Playwright connection fills this socket
         and Chrome then stops delivering later odds responses.
         """
+        self.forget_lane_feeds(lane)
         session_id = self._lane_page.get(lane)
         if not session_id or not self.alive:
             return False

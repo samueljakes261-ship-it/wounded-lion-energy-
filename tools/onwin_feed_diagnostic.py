@@ -29,6 +29,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from models.markets import is_1x2_market, is_over_under_market
+from parsers.onwin.kickoff import kickoff_is_current
 from parsers.onwin.prematch_snapshot import snapshot_path as prematch_snapshot_path
 from parsers.onwin.remote_snapshot import max_age_seconds as live_engine_max_age
 from parsers.onwin.remote_snapshot import snapshot_path as live_snapshot_path
@@ -220,8 +221,10 @@ def format_sample(sample: dict, *, prematch: int, live: int, rng: random.Random 
     received = _parse_time(observation.get("received_at")) if observation else None
     prematch_rows = list(sample.get("prematch_rows") or [])
     live_rows = list(sample.get("live_rows") or [])
-    prematch_sample = _sample(prematch_rows, prematch, chooser)
-    live_sample = _sample(live_rows, live, chooser)
+    prematch_current, prematch_passed = _divide_kickoffs(prematch_rows, "prematch", executed)
+    live_current, live_passed = _divide_kickoffs(live_rows, "live", executed)
+    prematch_sample = _sample(prematch_current, prematch, chooser)
+    live_sample = _sample(live_current, live, chooser)
     shown = prematch_sample + live_sample
     source_times = [row.get("source_updated_at") for row in shown if row.get("source_updated_at") is not None]
     missing = sum(_missing_outcomes(row) for row in shown)
@@ -251,18 +254,18 @@ def format_sample(sample: dict, *, prematch: int, live: int, rng: random.Random 
         f"Raw body applied by the running collector: {'YES' if stream_used else 'NO'}",
         "Cached dashboard data used: NO",
         "",
-        _lane_heading("PREMATCH", prematch_sample, prematch_rows, sample.get("prematch_origin"), sample.get("prematch_info")),
+        _lane_heading("PREMATCH", prematch_sample, prematch_current, sample.get("prematch_origin"), sample.get("prematch_info")),
         "",
     ]
-    lines.extend(_section(prematch_sample, received))
+    lines.extend(_lane_body(prematch_sample, prematch_passed, received))
     lines.extend(
         [
             "",
-            _lane_heading("LIVE", live_sample, live_rows, sample.get("live_origin"), sample.get("live_info")),
+            _lane_heading("LIVE", live_sample, live_current, sample.get("live_origin"), sample.get("live_info")),
             "",
         ]
     )
-    lines.extend(_section(live_sample, received))
+    lines.extend(_lane_body(live_sample, live_passed, received))
     refused = observation.get("prices_refused_as_older")
     unordered = observation.get("prices_applied_unordered")
     lines.extend(
@@ -275,10 +278,14 @@ def format_sample(sample: dict, *, prematch: int, live: int, rng: random.Random 
             f"Prematch events requested: {prematch}",
             f"Prematch events collected: {len(prematch_sample)}",
             f"Prematch events in the collector book: {len(prematch_rows)}",
+            f"Prematch events still to kick off: {len(prematch_current)}",
+            f"Prematch events whose kickoff has passed: {len(prematch_passed)}",
             f"Prematch sample source: {sample.get('prematch_origin')}",
             f"Live events requested: {live}",
             f"Live events collected: {len(live_sample)}",
             f"Live events in the collector book: {len(live_rows)}",
+            f"Live events still in play: {len(live_current)}",
+            f"Live events whose kickoff has passed: {len(live_passed)}",
             f"Live sample source: {sample.get('live_origin')}",
             "",
             f"Fresh source data confirmed: {'YES' if stream_used else 'NO'}",
@@ -428,6 +435,41 @@ def _sample(rows: list[dict], count: int, rng: random.Random) -> list[dict]:
     return sorted(chosen, key=lambda row: (row.get("home_team") or "", row.get("away_team") or ""))
 
 
+def _divide_kickoffs(rows: list[dict], feed: str, now: datetime | None) -> tuple[list[dict], list[dict]]:
+    current = []
+    passed = []
+    for row in rows:
+        start = _parse_time(row.get("start_time"))
+        if start is not None and now is not None and not kickoff_is_current(start, feed=feed, now=now):
+            passed.append(row)
+            continue
+        current.append(row)
+    return current, passed
+
+
+def _lane_body(sample_rows: list[dict], passed_rows: list[dict], received: datetime | None) -> list[str]:
+    lines = []
+    if passed_rows and not sample_rows:
+        lines.append(
+            f"{len(passed_rows)} events in this file have already kicked off. Their prices are not shown."
+        )
+        for row in passed_rows[:5]:
+            lines.append(
+                f"   Finished: {row.get('home_team')} vs {row.get('away_team')} "
+                f"kickoff {_clock(_parse_time(row.get('start_time')))}"
+            )
+        if len(passed_rows) > 5:
+            lines.append(f"   {len(passed_rows) - 5} more finished events are not listed.")
+        return lines
+    lines.extend(_section(sample_rows, received))
+    if passed_rows:
+        lines.append("")
+        lines.append(
+            f"{len(passed_rows)} other events in this file have already kicked off and were left out of the sample."
+        )
+    return lines
+
+
 def _section(rows: list[dict], received: datetime | None) -> list[str]:
     if not rows:
         return ["No events of this kind are in the collector book."]
@@ -439,7 +481,7 @@ def _section(rows: list[dict], received: datetime | None) -> list[str]:
         lines.append(f"{index}. {row.get('home_team')} vs {row.get('away_team')}")
         lines.append(f"   Event ID: {row.get('event_id') or 'UNAVAILABLE'}")
         lines.append(f"   Competition: {row.get('competition') or 'UNAVAILABLE'}")
-        lines.append(f"   Start: {_clock(_parse_time(row.get('start_time')))}")
+        lines.append(f"   Kickoff: {_clock(_parse_time(row.get('start_time')))}")
         lines.append("   Market: Match Result (1X2)")
         lines.append(f"   Home: {_price(row.get('home_odds'), row.get('home_locked'))}")
         lines.append(f"   Draw: {_price(row.get('draw_odds'), row.get('draw_locked'))}")

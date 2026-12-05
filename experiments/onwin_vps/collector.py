@@ -38,6 +38,7 @@ from experiments.onwin_vps.book import CollectionBook
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
 from experiments.onwin_vps.safety import OnwinVpsGuardError, validate_target
 from parsers.kolay90_prematch.login import is_challenge_text, read_tab_quickly
+from parsers.onwin.kickoff import catalogue_needs_reload, kickoff_is_current
 from parsers.onwin.local_collector import (
     _open_tabs,
     feed_kind,
@@ -151,14 +152,20 @@ def _shape(matches) -> tuple[int, int]:
     return len(events), len(markets)
 
 
-def _deliver(matches, label: str, collected_at: datetime | None = None) -> bool | None:
+def _deliver(
+    matches,
+    label: str,
+    collected_at: datetime | None = None,
+    *,
+    allow_empty: bool = False,
+) -> bool | None:
     """True when the engine snapshot file was replaced. None when writes are paused."""
     if not publish_enabled():
         _log(f"{label} odds={len(matches)} held locally (ONWIN_VPS_PUBLISH is off)")
         return None
     store = store_live if label == "live" else store_prematch
     try:
-        result = store(matches, collected_at)
+        result = store(matches, collected_at, allow_empty=allow_empty)
     except Exception as exc:
         _log(f"{label} snapshot was not stored ({type(exc).__name__})")
         return False
@@ -170,6 +177,19 @@ def _deliver(matches, label: str, collected_at: datetime | None = None) -> bool 
         return True
     _log(f"kept the previous {label} snapshot ({result.get('reason')})")
     return False
+
+
+def _split_kickoffs(matches, feed: str) -> tuple[list, int]:
+    """Rows still on this feed, and how many have already left it."""
+    current = []
+    passed = 0
+    for match in matches or []:
+        start = getattr(match, "start_time", None)
+        if start is not None and not kickoff_is_current(start, feed=feed):
+            passed += 1
+            continue
+        current.append(match)
+    return current, passed
 
 
 def _chrome_listening() -> bool:
@@ -191,6 +211,11 @@ LIVE_REWRITE_SECONDS = 8.0
 PREMATCH_REWRITE_SECONDS = 45.0
 LIVE_RELOAD_SECONDS = 60.0
 PREMATCH_RELOAD_SECONDS = 120.0
+# A tab that keeps answering with finished matches is not a live feed.
+# The first time that happens, reload it. Another reload waits six hours
+# so a catalogue that really does contain old fixtures cannot restart
+# Cloudflare on a timer.
+STALE_CATALOGUE_RELOAD_SECONDS = 6 * 60 * 60.0
 
 
 def should_refresh_quiet_tab(
@@ -594,9 +619,19 @@ def run_forever(book: CollectionBook | None = None) -> int:
         matches = peeked.get("matches") or []
         if age < -30 or age > hold_seconds or not matches:
             return
-        held[lane] = list(matches)
+        current, passed = _split_kickoffs(matches, lane)
+        if not current:
+            _deliver([], lane, allow_empty=True)
+            _log(
+                f"stored {lane} odds are {passed} matches that have already kicked off. "
+                "The snapshot was cleared."
+            )
+            return
+        held[lane] = list(current)
         held[lane + "_at"] = time.time() - max(age, 0.0)
-        _log(f"kept {len(matches)} stored {lane} odds from {age:.0f}s ago")
+        if passed:
+            _log(f"left {passed} finished {lane} matches out of the stored book")
+        _log(f"kept {len(current)} stored {lane} odds from {age:.0f}s ago")
 
     try:
         _seed_lane("live", peek_live(), LIVE_HOLD_SECONDS)
@@ -606,12 +641,38 @@ def run_forever(book: CollectionBook | None = None) -> int:
     if held["prematch"]:
         prematch["matches"] = list(held["prematch"])
 
-    def remember(lane: str, matches) -> None:
-        if not matches:
-            return
+    def remember(lane: str, matches) -> str:
+        """Hold the rows that are still on this feed.
+
+        "current" is a book to publish. "finished" means every row has
+        already kicked off, and the previous book was dropped. "unchanged"
+        means this body had no rows, so the held book stays.
+        """
+        current, passed = _split_kickoffs(matches, lane)
+        if not current and passed == 0:
+            return "unchanged"
         with publish_lock:
-            held[lane] = list(matches)
-            held[lane + "_at"] = time.time()
+            held[lane] = list(current)
+            if current:
+                held[lane + "_at"] = time.time()
+        if current:
+            return "current"
+        return "finished"
+
+    def _publish_held(lane: str, outcome: str, *, from_network: bool) -> None:
+        if outcome == "current":
+            if lane == "live":
+                publish_live(from_network=from_network)
+            else:
+                publish_prematch(from_network=from_network)
+            return
+        if outcome == "finished":
+            _deliver([], lane, allow_empty=True)
+            _log(
+                f"{lane} odds are matches that have already kicked off. "
+                "The snapshot was cleared."
+            )
+            _write_status(book, force=True)
 
     def publish_live(from_network: bool = True, heartbeat: bool = False) -> None:
         with publish_lock:
@@ -752,12 +813,9 @@ def run_forever(book: CollectionBook | None = None) -> int:
             for fresh in targets:
                 if not held.get(fresh):
                     continue
-                remember(fresh, held[fresh])
-                if fresh == "live":
-                    publish_live(from_network=True)
-                else:
-                    publish_prematch(from_network=True)
-                wrote = True
+                outcome = remember(fresh, held[fresh])
+                _publish_held(fresh, outcome, from_network=True)
+                wrote = wrote or outcome == "current"
             if not wrote:
                 _write_status(book)
             _observe(kind, resolved or lane or "", url)
@@ -799,14 +857,14 @@ def run_forever(book: CollectionBook | None = None) -> int:
             )
             live_odds = state.get_match_odds()
             if live_odds:
-                remember("live", live_odds)
-                publish_live(from_network=True)
+                _publish_held("live", remember("live", live_odds), from_network=True)
             prematch_kind = "update" if prematch_state.initialized else kind
             matches = prematch_state.accept_prematch(payload, prematch_kind)
             if matches:
-                prematch["matches"] = matches
-                remember("prematch", matches)
-                publish_prematch(from_network=True)
+                outcome = remember("prematch", matches)
+                if outcome == "current":
+                    prematch["matches"] = list(held["prematch"])
+                _publish_held("prematch", outcome, from_network=True)
             elif not live_odds:
                 _write_status(book)
             _observe(kind, lane, url)
@@ -822,9 +880,10 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 _write_status(book)
                 _observe(kind, lane, url)
                 return
-            prematch["matches"] = matches
-            remember("prematch", matches)
-            publish_prematch(from_network=True)
+            outcome = remember("prematch", matches)
+            if outcome == "current":
+                prematch["matches"] = list(held["prematch"])
+            _publish_held("prematch", outcome, from_network=True)
             _observe(kind, lane, url)
             return
         if lane != "live":
@@ -847,8 +906,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 f"replaced={adopted} path={_safe_path(url)}"
             )
             if odds:
-                remember("live", odds)
-                publish_live(from_network=True)
+                _publish_held("live", remember("live", odds), from_network=True)
             else:
                 _write_status(book)
             _observe(kind, lane, url)
@@ -856,10 +914,10 @@ def run_forever(book: CollectionBook | None = None) -> int:
         changed = state.apply_update(payload)
         odds = state.get_match_odds()
         if odds:
-            remember("live", odds)
-            if changed:
+            outcome = remember("live", odds)
+            if outcome == "current" and changed:
                 _log(f"update changed_1x2={len(changed)} events={state.event_count}")
-            publish_live(from_network=True)
+            _publish_held("live", outcome, from_network=True)
         else:
             _write_status(book)
         _observe(kind, lane, url)
@@ -993,6 +1051,19 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 started = time.time()
                 last_heartbeat = started
                 cycles = {"live": started, "prematch": started}
+                stale_reloads = {"live": 0.0, "prematch": 0.0}
+
+                def _lane_catalogue_is_stale(lane_name: str) -> bool:
+                    book_state = state if lane_name == "live" else prematch_state
+                    if not book_state.initialized:
+                        return False
+                    rows = (
+                        book_state.get_match_odds()
+                        if lane_name == "live"
+                        else book_state.get_prematch_match_odds()
+                    )
+                    current, passed = _split_kickoffs(rows, lane_name)
+                    return catalogue_needs_reload(len(current), passed, lane_name)
                 saw_challenge = {"live": False, "prematch": False}
                 last_body = {"at": started}
                 # The first catalogue is fetched before this socket is
@@ -1044,6 +1115,26 @@ def run_forever(book: CollectionBook | None = None) -> int:
                                 f"Cloudflare check is on the {lane_name} tab. "
                                 "Leaving that page until it renders."
                             )
+                        if (
+                            not challenge
+                            and feed is not None
+                            and now - stale_reloads[lane_name] >= STALE_CATALOGUE_RELOAD_SECONDS
+                            and _lane_catalogue_is_stale(lane_name)
+                        ):
+                            marker = "sportsbook/live" if lane_name == "live" else "sportsbook/prelive"
+                            on_book = marker in page_now.lower() if page_now else True
+                            if feed.reload_lane(lane_name, "" if on_book else page_url):
+                                stale_reloads[lane_name] = now
+                                cycles[lane_name] = time.time()
+                                _log(
+                                    f"{lane_name} catalogue is matches that have already kicked off. "
+                                    "Reloading that tab."
+                                )
+                                feed.pump_for(1.0)
+                                _pump_frames()
+                            else:
+                                stale_reloads[lane_name] = now - STALE_CATALOGUE_RELOAD_SECONDS + 60
+                            continue
                         if not should_reload_quiet_page(
                             seconds_since_response=now - last_body["at"],
                             seconds_since_reload=now - cycles[lane_name],

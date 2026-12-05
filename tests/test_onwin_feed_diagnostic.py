@@ -51,8 +51,9 @@ def _row(feed, collected, **overrides):
 
 
 def _books():
+    kickoff = int((datetime.now(timezone.utc) + timedelta(days=1)).timestamp() * 1000)
     live = OnwinState()
-    live.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    live.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000), start_time_ms=kickoff)}))
     prematch = OnwinState()
     prematch.accept_prematch(
         make_payload(
@@ -62,6 +63,7 @@ def _books():
                     odds=(2.10, 3.20, 3.40, 2000),
                     home="Alpha",
                     away="Beta",
+                    start_time_ms=kickoff,
                 )
             }
         ),
@@ -216,6 +218,44 @@ def test_a_stale_snapshot_is_not_printed(tmp_path, monkeypatch, capsys):
     assert "outside the" in output
     assert "8.00" not in output
     assert "Alpha vs Beta" not in output
+
+
+def test_a_match_that_has_already_kicked_off_is_not_sampled(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=6)
+    future = now + timedelta(days=1)
+    _snapshot(
+        tmp_path / "pre.json",
+        now,
+        [
+            _row("prematch", now, home_team="OldHome", away_team="OldAway", home_odds=8.0, start_time=old.isoformat()),
+            _row(
+                "prematch",
+                now,
+                home_team="Gamma",
+                away_team="Delta",
+                home_odds=1.70,
+                draw_odds=3.60,
+                away_odds=4.80,
+                start_time=future.isoformat(),
+            ),
+        ],
+    )
+    _snapshot(
+        tmp_path / "live.json",
+        now,
+        [_row("live", now, home_team="Gone", away_team="Home", home_odds=9.0, start_time=old.isoformat())],
+    )
+    assert main(["--prematch", "10", "--live", "5", "--seed", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "Gamma vs Delta" in output
+    assert "Home: 1.70" in output
+    assert "Home: 8.00" not in output
+    assert "Home: 9.00" not in output
+    assert "already kicked off" in output
+    assert "Prematch events whose kickoff has passed: 1" in output
+    assert "Live events whose kickoff has passed: 1" in output
 
 
 def test_source_time_is_not_invented():
