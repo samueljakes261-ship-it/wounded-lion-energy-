@@ -1,5 +1,6 @@
 """Finished Onwin matches are not current live or prematch prices."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
@@ -63,6 +64,57 @@ def test_an_empty_snapshot_can_replace_a_finished_book(tmp_path, monkeypatch):
     cleared = store_local_snapshot([], now, allow_empty=True)
     assert cleared["accepted"] is True
     assert peek_stored(now) is None
+
+
+def test_a_rewritten_snapshot_keeps_the_source_stamp(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONWIN_PREMATCH_REMOTE_SNAPSHOT", str(tmp_path / "pre.json"))
+    from models.match import MatchOdds
+    from parsers.onwin.prematch_snapshot import snapshot_path
+    from parsers.onwin.prematch_snapshot import store_local_snapshot as store_prematch
+
+    accepted = datetime(2026, 12, 5, 18, 0, tzinfo=timezone.utc)
+    match = MatchOdds(
+        bookmaker="OnWin",
+        competition="Serie A",
+        sport="football",
+        market="1X2",
+        home_team="AC Milan",
+        away_team="Parma",
+        home_odds=1.23,
+        draw_odds=6.50,
+        away_odds=12.50,
+        start_time=datetime(2026, 12, 6, 19, 45, tzinfo=timezone.utc),
+        collected_at=accepted,
+        feed_type="prematch",
+        event_id="evt-milan",
+        event_status="not_started",
+        source_home_updated_at=1000,
+        source_draw_updated_at=1000,
+        source_away_updated_at=1100,
+        home_price_accepted_at=accepted,
+        catalogue_generation=3,
+    )
+    later = accepted + timedelta(minutes=30)
+    assert store_prematch(
+        [match],
+        later,
+        meta={
+            "catalogue_generation": 3,
+            "catalogue_captured_at": accepted.isoformat(),
+            "catalogue_version": 8,
+        },
+    )["accepted"] is True
+    payload = json.loads(snapshot_path().read_text(encoding="utf-8"))
+    row = payload["matches"][0]
+    assert row["source_home_updated_at"] == 1000
+    assert row["source_away_updated_at"] == 1100
+    assert row["event_id"] == "evt-milan"
+    assert row["event_status"] == "not_started"
+    assert row["catalogue_generation"] == 3
+    assert payload["catalogue_generation"] == 3
+    assert payload["catalogue_captured_at"] == accepted.isoformat()
+    assert payload["collected_at"] == later.isoformat()
+    assert payload["published_at"] != row["source_home_updated_at"]
 
 
 def test_reloading_a_tab_forgets_its_saved_odds_request():

@@ -10,10 +10,12 @@ from __future__ import annotations
 import hmac
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from models.match import MatchOdds
+from parsers.onwin.snapshot_fields import catalogue_meta, payload_extras, read_extras
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOKMAKER = "OnWin"
@@ -74,6 +76,7 @@ def match_to_payload(match: MatchOdds) -> dict:
     }
     if match.line is not None:
         payload["line"] = match.line
+    payload.update(payload_extras(match))
     return payload
 
 
@@ -128,6 +131,7 @@ def match_from_payload(row: dict, now: datetime) -> MatchOdds:
         collected_at=collected,
         feed_type="live",
         line=line,
+        **read_extras(row),
     )
 
 
@@ -170,7 +174,7 @@ def _authorized(header: str) -> bool:
     return hmac.compare_digest(offered.encode("utf-8"), expected.encode("utf-8"))
 
 
-def _store_body(body: dict, current_time: datetime, *, force: bool = False) -> dict:
+def _store_body(body: dict, current_time: datetime, *, force: bool = False, meta: dict | None = None) -> dict:
     if not isinstance(body, dict):
         raise IngestRejected(400, "body must be an object")
     rows = body.get("matches")
@@ -181,24 +185,7 @@ def _store_body(body: dict, current_time: datetime, *, force: bool = False) -> d
     if len(rows) > 20000:
         raise IngestRejected(413, "too many matches")
     parsed = [match_from_payload(row, current_time) for row in rows]
-    received = [
-        MatchOdds(
-            bookmaker=match.bookmaker,
-            competition=match.competition,
-            sport=match.sport,
-            market=match.market,
-            home_team=match.home_team,
-            away_team=match.away_team,
-            home_odds=match.home_odds,
-            draw_odds=match.draw_odds,
-            away_odds=match.away_odds,
-            start_time=match.start_time,
-            collected_at=current_time,
-            feed_type="live",
-            line=match.line,
-        )
-        for match in parsed
-    ]
+    received = [replace(match, collected_at=current_time) for match in parsed]
     previous = _read()
     previous_collected = _parse_time((previous or {}).get("collected_at"))
     if (
@@ -210,9 +197,11 @@ def _store_body(body: dict, current_time: datetime, *, force: bool = False) -> d
     stored = {
         "collected_at": _iso(current_time),
         "received_at": _iso(current_time),
+        "published_at": _iso(datetime.now(timezone.utc)),
         "count": len(received),
         "matches": [match_to_payload(match) for match in received],
     }
+    stored.update(catalogue_meta(meta or {}))
     _write(stored)
     return {"accepted": True, "count": len(parsed), "collected_at": stored["collected_at"]}
 
@@ -226,7 +215,7 @@ def accept_remote_snapshot(body: dict, authorization: str, now: datetime | None 
     return _store_body(body, now or datetime.now(timezone.utc))
 
 
-def store_local_snapshot(matches, now: datetime | None = None, *, allow_empty: bool = False) -> dict:
+def store_local_snapshot(matches, now: datetime | None = None, *, allow_empty: bool = False, meta: dict | None = None) -> dict:
     """Write live odds from a collector on this machine. No ingest token."""
     current_time = now or datetime.now(timezone.utc)
     rows = []
@@ -241,12 +230,14 @@ def store_local_snapshot(matches, now: datetime | None = None, *, allow_empty: b
         stored = {
             "collected_at": _iso(current_time),
             "received_at": _iso(current_time),
+            "published_at": _iso(datetime.now(timezone.utc)),
             "count": 0,
             "matches": [],
         }
+        stored.update(catalogue_meta(meta or {}))
         _write(stored)
         return {"accepted": True, "count": 0, "collected_at": stored["collected_at"]}
-    return _store_body({"matches": rows}, current_time, force=True)
+    return _store_body({"matches": rows}, current_time, force=True, meta=meta)
 
 
 def peek_stored(now: datetime | None = None) -> dict | None:

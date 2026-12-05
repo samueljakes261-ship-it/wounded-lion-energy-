@@ -50,6 +50,16 @@ _PREMATCH_EXCLUDED_STATUSES = {
     "abandoned",
 }
 
+# The source named these. A past kickoff is not enough to call them
+# finished, and it is not a reason to delete them. They are not offered
+# as a normal upcoming price.
+_POSTPONED_STATUSES = {
+    "postponed",
+    "suspended",
+    "delayed",
+    "interrupted",
+}
+
 
 @dataclass(frozen=True)
 class OnwinEventState:
@@ -120,6 +130,13 @@ class OnwinState:
         # Patches that arrive before the first catalogue. They are merged
         # after that catalogue so a fast gap is not thrown away.
         self._early_updates: list = []
+        # A complete catalogue advances this. A gap does not. Zero means
+        # this process has not installed a catalogue yet.
+        self.catalogue_generation: int = 0
+        self.catalogue_captured_at: datetime | None = None
+        self.updates_applied: int = 0
+        self.updates_unchanged: int = 0
+        self.updates_unresolved: int = 0
 
     @property
     def event_count(self) -> int:
@@ -155,8 +172,19 @@ class OnwinState:
         self._events = events
         self.last_version = version
         self.initialized = True
+        self.note_catalogue()
 
         return set(events.keys())
+
+    def note_catalogue(self, when: datetime | None = None) -> None:
+        """Record that a complete catalogue now defines this book.
+
+        A gap, a heartbeat, and a repeated file write do not call this.
+        The capture time is when this process applied that body. It is
+        not Onwin's updatedAt.
+        """
+        self.catalogue_generation += 1
+        self.catalogue_captured_at = when or datetime.now(timezone.utc)
 
     def apply_update(self, raw_json, *, allow_equal: bool = True) -> set[str]:
         """
@@ -219,12 +247,17 @@ class OnwinState:
         for event_id, candidate in incoming.items():
 
             existing = self._events.get(event_id)
+            if existing is None and not candidate.home_team and not candidate.away_team:
+                self.updates_unresolved += 1
 
             merged = self._merge(existing, candidate, allow_equal=allow_equal)
 
             if merged != existing:
                 self._events[event_id] = merged
                 changed.add(event_id)
+                self.updates_applied += 1
+            else:
+                self.updates_unchanged += 1
 
         return changed
 
@@ -574,6 +607,8 @@ class OnwinState:
         for state in self._events.values():
             if (state.status or "") in _PREMATCH_EXCLUDED_STATUSES:
                 continue
+            if (state.status or "").lower() in _POSTPONED_STATUSES:
+                continue
             match_odds = self._state_to_match_odds(state, feed_type="prematch", live_only=False)
             if match_odds is not None:
                 results.append(match_odds)
@@ -582,8 +617,8 @@ class OnwinState:
                 results.append(totals)
         return results
 
-    @staticmethod
     def _state_to_match_odds(
+        self,
         state: OnwinEventState,
         feed_type: str = "live",
         live_only: bool = True,
@@ -622,6 +657,16 @@ class OnwinState:
             start_time=start_time,
             collected_at=datetime.now(timezone.utc),
             feed_type=feed_type,
+            event_status=state.status,
+            in_play=(state.status == "in_progress"),
+            event_id=state.event_id,
+            source_home_updated_at=state.home_updated_at,
+            source_draw_updated_at=state.draw_updated_at,
+            source_away_updated_at=state.away_updated_at,
+            home_price_accepted_at=state.home_received_at,
+            draw_price_accepted_at=state.draw_received_at,
+            away_price_accepted_at=state.away_received_at,
+            catalogue_generation=self.catalogue_generation or None,
         )
 
     @staticmethod
@@ -658,6 +703,10 @@ class OnwinState:
             collected_at=datetime.now(timezone.utc),
             feed_type=feed_type,
             line=state.ou_line,
+            event_status=state.status,
+            event_id=state.event_id,
+            source_home_updated_at=state.ou_updated_at,
+            source_away_updated_at=state.ou_under_updated_at,
         )
 
     def install_catalogue(self, raw_json) -> list[MatchOdds]:
@@ -671,9 +720,9 @@ class OnwinState:
         """
         trial = OnwinState()
         trial.load_initial(raw_json)
-        odds = trial.get_prematch_match_odds()
-        if not odds:
+        if not trial._events:
             return []
+        odds = trial.get_prematch_match_odds()
         if not self.initialized:
             self._events = trial._events
             self.last_version = trial.last_version
@@ -681,6 +730,7 @@ class OnwinState:
             for earlier in self._early_updates:
                 self.apply_update(earlier)
             self._early_updates.clear()
+            self.note_catalogue()
             return self.get_prematch_match_odds() or odds
         previous_version = self.last_version
         self.apply_update(raw_json, allow_equal=False)
@@ -694,6 +744,7 @@ class OnwinState:
             for event_id in list(self._events):
                 if event_id not in present:
                     del self._events[event_id]
+            self.note_catalogue()
         return self.get_prematch_match_odds()
 
     def accept_prematch(self, raw_json, kind: str) -> list[MatchOdds] | None:

@@ -46,6 +46,12 @@ class CollectionBook:
         self.last_api_path = ""
         self.cdp_frames = 0
         self.last_target_url = ""
+        self.process_started_at = _iso()
+        self.duplicate_bodies = 0
+        self.live_catalogue_generation = 0
+        self.prematch_catalogue_generation = 0
+        self.live_catalogue_captured_at = None
+        self.prematch_catalogue_captured_at = None
 
     def note_api(self, path: str) -> None:
         self.api_seen += 1
@@ -146,5 +152,12 @@ class CollectionBook:
             "last_prematch_poll_ms": self.last_prematch_poll_ms,
             "recovery_attempts": self.recovery_attempts,
             "last_error": self.last_error,
-            "feed_logic": "replace-finished-catalogue",
+            "feed_logic": "catalogue-generation",
+            "code_revision": "catalogue-generation",
+            "process_started_at": self.process_started_at,
+            "duplicate_bodies": self.duplicate_bodies,
+            "live_catalogue_generation": self.live_catalogue_generation,
+            "prematch_catalogue_generation": self.prematch_catalogue_generation,
+            "live_catalogue_captured_at": self.live_catalogue_captured_at,
+            "prematch_catalogue_captured_at": self.prematch_catalogue_captured_at,
         }

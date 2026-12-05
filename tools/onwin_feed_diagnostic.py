@@ -79,6 +79,16 @@ def record_observation(live_state, prematch_state, *, kind: str, lane: str, path
         + int(getattr(prematch_state, "prices_refused", 0) or 0),
         "prices_applied_unordered": int(getattr(live_state, "prices_applied_unordered", 0) or 0)
         + int(getattr(prematch_state, "prices_applied_unordered", 0) or 0),
+        "live_catalogue_generation": int(getattr(live_state, "catalogue_generation", 0) or 0),
+        "prematch_catalogue_generation": int(getattr(prematch_state, "catalogue_generation", 0) or 0),
+        "live_catalogue_captured_at": _iso_dt(getattr(live_state, "catalogue_captured_at", None)),
+        "prematch_catalogue_captured_at": _iso_dt(getattr(prematch_state, "catalogue_captured_at", None)),
+        "updates_applied": int(getattr(live_state, "updates_applied", 0) or 0)
+        + int(getattr(prematch_state, "updates_applied", 0) or 0),
+        "updates_unchanged": int(getattr(live_state, "updates_unchanged", 0) or 0)
+        + int(getattr(prematch_state, "updates_unchanged", 0) or 0),
+        "updates_unresolved": int(getattr(live_state, "updates_unresolved", 0) or 0)
+        + int(getattr(prematch_state, "updates_unresolved", 0) or 0),
     }
     destination = observation_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -280,13 +290,21 @@ def format_sample(sample: dict, *, prematch: int, live: int, rng: random.Random 
             f"Prematch events in the collector book: {len(prematch_rows)}",
             f"Prematch events still to kick off: {len(prematch_current)}",
             f"Prematch events whose kickoff has passed: {len(prematch_passed)}",
+            f"Postponed events in the stream book: {_stream_count(sample.get('observation'), 'postponed')}",
+            f"Finished events in the stream book: {_stream_count(sample.get('observation'), 'finished')}",
             f"Prematch sample source: {sample.get('prematch_origin')}",
+            f"Prematch catalogue generation: {_generation(sample.get('prematch_info'), sample.get('observation'), 'prematch')}",
+            f"Prematch catalogue captured: {_captured(sample.get('prematch_info'), sample.get('observation'), 'prematch')}",
+            f"Prematch snapshot published: {_published(sample.get('prematch_info'))}",
             f"Live events requested: {live}",
             f"Live events collected: {len(live_sample)}",
             f"Live events in the collector book: {len(live_rows)}",
             f"Live events still in play: {len(live_current)}",
             f"Live events whose kickoff has passed: {len(live_passed)}",
             f"Live sample source: {sample.get('live_origin')}",
+            f"Live catalogue generation: {_generation(sample.get('live_info'), sample.get('observation'), 'live')}",
+            f"Live catalogue captured: {_captured(sample.get('live_info'), sample.get('observation'), 'live')}",
+            f"Live snapshot published: {_published(sample.get('live_info'))}",
             "",
             f"Fresh source data confirmed: {'YES' if stream_used else 'NO'}",
             f"Collector receipt confirmed: {_receipt_confirmed(sample)}",
@@ -413,6 +431,8 @@ def _events_from(state, feed: str) -> list[dict]:
                 "draw_updated_at": event.draw_updated_at,
                 "away_updated_at": event.away_updated_at,
                 "source_updated_at": max(source_values) if source_values else None,
+                "catalogue_generation": getattr(state, "catalogue_generation", None),
+                "catalogue_captured_at": _iso_dt(getattr(state, "catalogue_captured_at", None)),
                 "home_locked": bool(event.home_locked),
                 "draw_locked": bool(event.draw_locked),
                 "away_locked": bool(event.away_locked),
@@ -430,10 +450,12 @@ def _classify(event) -> str:
     if not getattr(event, "home_team", "") or not getattr(event, "away_team", ""):
         return "other"
     status = (getattr(event, "status", None) or "").lower()
+    if status in {"postponed", "suspended", "delayed", "interrupted"}:
+        return "postponed"
     if status == "in_progress":
         return "live"
     if status in _PREMATCH_EXCLUDED_STATUSES:
-        return "other"
+        return "finished"
     return "prematch"
 
 
@@ -463,9 +485,10 @@ def _lane_body(sample_rows: list[dict], passed_rows: list[dict], received: datet
             f"{len(passed_rows)} events in this file have already kicked off. Their prices are not shown."
         )
         for row in passed_rows[:5]:
+            status = row.get("status") or "status not in the file"
             lines.append(
-                f"   Finished: {row.get('home_team')} vs {row.get('away_team')} "
-                f"kickoff {_clock(_parse_time(row.get('start_time')))}"
+                f"   Past kickoff: {row.get('home_team')} vs {row.get('away_team')} "
+                f"kickoff {_clock(_parse_time(row.get('start_time')))} ({status})"
             )
         if len(passed_rows) > 5:
             lines.append(f"   {len(passed_rows) - 5} more finished events are not listed.")
@@ -491,6 +514,9 @@ def _section(rows: list[dict], received: datetime | None) -> list[str]:
         lines.append(f"   Event ID: {row.get('event_id') or 'UNAVAILABLE'}")
         lines.append(f"   Competition: {row.get('competition') or 'UNAVAILABLE'}")
         lines.append(f"   Kickoff: {_clock(_parse_time(row.get('start_time')))}")
+        lines.append(f"   Status: {row.get('status') or 'UNAVAILABLE'}")
+        lines.append(f"   Catalogue generation: {row.get('catalogue_generation') or 'UNAVAILABLE'}")
+        lines.append(f"   Freshness: {_freshness(row, received)}")
         lines.append("   Market: Match Result (1X2)")
         lines.append(f"   Home: {_price(row.get('home_odds'), row.get('home_locked'))}")
         lines.append(f"   Draw: {_price(row.get('draw_odds'), row.get('draw_locked'))}")
@@ -580,20 +606,25 @@ def _load_snapshot(path: Path, feed: str, hold: float, now: datetime) -> dict:
     if not isinstance(rows, list) or not rows:
         info["reason"] = "no matches"
         return info
-    events, skipped = _events_from_rows(rows, feed, collected)
+    events, skipped = _events_from_rows(rows, feed, collected, payload)
     info["events"] = events
     info["skipped"] = skipped
     if not events:
         info["reason"] = "no named events"
         return info
     info["reason"] = "current"
+    info["published_at"] = payload.get("published_at")
+    info["catalogue_generation"] = payload.get("catalogue_generation")
+    info["catalogue_captured_at"] = payload.get("catalogue_captured_at")
+    info["catalogue_version"] = payload.get("catalogue_version")
     return info
 
 
-def _events_from_rows(rows: list, feed: str, collected: datetime) -> tuple[list[dict], int]:
+def _events_from_rows(rows: list, feed: str, collected: datetime, payload: dict | None = None) -> tuple[list[dict], int]:
     grouped: dict[tuple, dict] = {}
     skipped = 0
     receipt = _iso_dt(collected)
+    file_meta = payload or {}
     for row in rows:
         if not isinstance(row, dict):
             skipped += 1
@@ -604,33 +635,43 @@ def _events_from_rows(rows: list, feed: str, collected: datetime) -> tuple[list[
             skipped += 1
             continue
         competition = str(row.get("competition") or "")
-        key = (home.casefold(), away.casefold(), competition.casefold())
+        event_id = str(row.get("event_id") or "")
+        key = (event_id or home.casefold(), away.casefold(), competition.casefold())
         event = grouped.get(key)
         if event is None:
             event = {
                 "feed": feed,
-                "event_id": "",
+                "event_id": event_id,
                 "competition": competition,
-                "status": "",
+                "status": str(row.get("event_status") or ""),
                 "home_team": home,
                 "away_team": away,
                 "home_odds": None,
                 "draw_odds": None,
                 "away_odds": None,
-                "home_updated_at": None,
-                "draw_updated_at": None,
-                "away_updated_at": None,
+                "home_updated_at": _optional_int(row.get("source_home_updated_at")),
+                "draw_updated_at": _optional_int(row.get("source_draw_updated_at")),
+                "away_updated_at": _optional_int(row.get("source_away_updated_at")),
                 "source_updated_at": None,
                 "home_locked": False,
                 "draw_locked": False,
                 "away_locked": False,
-                "home_received_at": receipt,
-                "draw_received_at": receipt,
-                "away_received_at": receipt,
+                "home_received_at": row.get("home_price_accepted_at") if isinstance(row.get("home_price_accepted_at"), str) else None,
+                "draw_received_at": row.get("draw_price_accepted_at") if isinstance(row.get("draw_price_accepted_at"), str) else None,
+                "away_received_at": row.get("away_price_accepted_at") if isinstance(row.get("away_price_accepted_at"), str) else None,
                 "collected_at": receipt,
+                "published_at": file_meta.get("published_at") if isinstance(file_meta.get("published_at"), str) else None,
+                "catalogue_generation": row.get("catalogue_generation") or file_meta.get("catalogue_generation"),
+                "catalogue_captured_at": file_meta.get("catalogue_captured_at") if isinstance(file_meta.get("catalogue_captured_at"), str) else None,
                 "start_time": row.get("start_time") if isinstance(row.get("start_time"), str) else None,
                 "extra_markets": [],
             }
+            stamps = [
+                value
+                for value in (event["home_updated_at"], event["draw_updated_at"], event["away_updated_at"])
+                if value is not None
+            ]
+            event["source_updated_at"] = max(stamps) if stamps else None
             grouped[key] = event
         market = row.get("market")
         if is_over_under_market(None if market is None else str(market)):
@@ -720,7 +761,10 @@ def _catalogue_warning(
                 "A price the site has not moved still matches. A price the site has moved does not.",
             ]
         )
-    if isinstance(status, dict) and status.get("feed_logic") != "replace-finished-catalogue":
+    if isinstance(status, dict) and status.get("feed_logic") not in {
+        "replace-finished-catalogue",
+        "catalogue-generation",
+    }:
         lines.extend(
             [
                 "",
@@ -751,6 +795,11 @@ def _health_lines(status, status_age, status_state) -> list[str]:
         f"Last live success: {status.get('last_live_success') or 'UNAVAILABLE'}",
         f"Last prematch success: {status.get('last_prematch_success') or 'UNAVAILABLE'}",
         f"Last error: {status.get('last_error') or 'none'}",
+        f"Process started: {status.get('process_started_at') or 'UNAVAILABLE'}",
+        f"Collector code: {status.get('code_revision') or status.get('feed_logic') or 'UNAVAILABLE'}",
+        f"Duplicate bodies: {status.get('duplicate_bodies') if status.get('duplicate_bodies') is not None else 'UNAVAILABLE'}",
+        f"Live catalogue generation on the process: {status.get('live_catalogue_generation') if status.get('live_catalogue_generation') is not None else 'UNAVAILABLE'}",
+        f"Prematch catalogue generation on the process: {status.get('prematch_catalogue_generation') if status.get('prematch_catalogue_generation') is not None else 'UNAVAILABLE'}",
     ]
 
 
@@ -823,6 +872,70 @@ def _start_from_ms(value) -> str | None:
         return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat()
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _optional_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _stream_count(observation, feed: str):
+    if not isinstance(observation, dict):
+        return "UNAVAILABLE"
+    return sum(1 for row in observation.get("events") or [] if isinstance(row, dict) and row.get("feed") == feed)
+
+
+def _generation(info, observation, feed: str):
+    info = info or {}
+    if info.get("catalogue_generation") not in (None, ""):
+        return info.get("catalogue_generation")
+    observation = observation or {}
+    value = observation.get(f"{feed}_catalogue_generation")
+    return value if value not in (None, "") else "UNAVAILABLE"
+
+
+def _captured(info, observation, feed: str) -> str:
+    info = info or {}
+    raw = info.get("catalogue_captured_at")
+    if not raw and observation:
+        raw = observation.get(f"{feed}_catalogue_captured_at")
+    return _clock(_parse_time(raw) if isinstance(raw, str) else None)
+
+
+def _published(info) -> str:
+    raw = (info or {}).get("published_at")
+    return _clock(_parse_time(raw) if isinstance(raw, str) else None)
+
+
+def _freshness(row: dict, received: datetime | None) -> str:
+    """Say whether a printed price is a source time or a rewritten file."""
+    del received
+    source = row.get("source_updated_at")
+    published = _parse_time(row.get("published_at")) if isinstance(row.get("published_at"), str) else None
+    captured = _parse_time(row.get("catalogue_captured_at")) if isinstance(row.get("catalogue_captured_at"), str) else None
+    rewritten = (
+        published is not None
+        and captured is not None
+        and (published - captured).total_seconds() > 60
+    )
+    stamp = _optional_int(source)
+    if stamp is None:
+        base = "source freshness unknown"
+    elif stamp < 1_000_000_000_000:
+        base = "source stamp is not a clock; age unknown"
+    else:
+        age = (datetime.now(timezone.utc) - datetime.fromtimestamp(stamp / 1000, tz=timezone.utc)).total_seconds()
+        limit = 120.0 if row.get("feed") == "live" else 900.0
+        base = "old source data" if age > limit else "fresh source data"
+    if rewritten and base != "fresh source data":
+        base += "; recently published from an older catalogue"
+    if not row.get("catalogue_generation") and captured is None:
+        base += "; catalogue generation was not recorded"
+    return base
 
 
 def describe_source_time(value) -> str:

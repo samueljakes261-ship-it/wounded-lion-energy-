@@ -1012,6 +1012,63 @@ def test_a_short_name_beside_the_long_name_uses_the_newer_price():
     assert book[0].home_odds == 2.40
 
 
+def test_a_complete_catalogue_replaces_events_a_gap_keeps():
+    state = OnwinState()
+    first = make_payload(
+        {
+            "e1": make_event(status="not_started", odds=(1.90, 3.40, 4.10, 1000)),
+            "e2": make_event(status="not_started", home="Old Home", away="Old Away", odds=(2.20, 3.10, 3.30, 1000)),
+        },
+        versions=[2],
+    )
+    state.accept_prematch(first, "snapshot")
+    assert state.catalogue_generation == 1
+    assert "e2" in state.all_event_ids()
+    patched = make_payload(
+        {"e1": make_event(status="not_started", odds=(1.70, 3.40, 4.10, 2000))},
+        versions=[3],
+    )
+    state.accept_prematch(patched, "update")
+    assert "e2" in state.all_event_ids()
+    assert state.catalogue_generation == 1
+    assert state.updates_applied >= 1
+    replacement = make_payload(
+        {"e1": make_event(status="not_started", odds=(1.70, 3.40, 4.10, 2000))},
+        versions=[4],
+    )
+    book = state.accept_prematch(replacement, "snapshot")
+    assert "e2" not in state.all_event_ids()
+    assert state.catalogue_generation == 2
+    assert book[0].home_odds == 1.70
+    assert book[0].event_id == "e1"
+    assert book[0].source_home_updated_at == 2000
+    assert book[0].catalogue_generation == 2
+
+
+def test_a_postponed_event_stays_in_the_book_and_is_not_offered():
+    state = OnwinState()
+    state.accept_prematch(
+        make_payload({"e1": make_event(status="postponed", odds=(1.90, 3.40, 4.10, 1000))}),
+        "snapshot",
+    )
+    assert "e1" in state.all_event_ids()
+    assert state.get_event("e1").status == "postponed"
+    assert state.get_prematch_match_odds() == []
+
+
+def test_an_id_only_gap_for_an_unknown_event_is_unresolved():
+    state = OnwinState()
+    state.accept_prematch(
+        make_payload({"e1": make_event(status="not_started", odds=(1.90, 3.40, 4.10, 1000))}),
+        "snapshot",
+    )
+    gap = make_event(odds=(1.50, 3.40, 5.00, 3000))
+    gap["diff"] = {}
+    state.accept_prematch(make_payload({"missing": gap}), "update")
+    assert state.updates_unresolved >= 1
+    assert "e1" in state.all_event_ids()
+
+
 def test_an_older_short_name_does_not_replace_the_long_name():
     state = OnwinState()
     state.accept_prematch(

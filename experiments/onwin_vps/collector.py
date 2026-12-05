@@ -156,12 +156,33 @@ def _shape(matches) -> tuple[int, int]:
     return len(events), len(markets)
 
 
+def _catalogue_meta(book_state) -> dict:
+    """Identity of the catalogue this process is publishing.
+
+    catalogue_captured_at is when this process applied the complete
+    body. It is not Onwin's updatedAt and it does not move when the
+    same book is written to disk again.
+    """
+    captured = getattr(book_state, "catalogue_captured_at", None)
+    return {
+        "catalogue_generation": int(getattr(book_state, "catalogue_generation", 0) or 0),
+        "catalogue_captured_at": captured.isoformat() if isinstance(captured, datetime) else None,
+        "catalogue_version": getattr(book_state, "last_version", None),
+        "updates_applied": int(getattr(book_state, "updates_applied", 0) or 0),
+        "updates_unchanged": int(getattr(book_state, "updates_unchanged", 0) or 0),
+        "updates_unresolved": int(getattr(book_state, "updates_unresolved", 0) or 0),
+        "prices_refused_as_older": int(getattr(book_state, "prices_refused", 0) or 0),
+        "prices_applied_unordered": int(getattr(book_state, "prices_applied_unordered", 0) or 0),
+    }
+
+
 def _deliver(
     matches,
     label: str,
     collected_at: datetime | None = None,
     *,
     allow_empty: bool = False,
+    meta: dict | None = None,
 ) -> bool | None:
     """True when the engine snapshot file was replaced. None when writes are paused."""
     if not publish_enabled():
@@ -169,7 +190,7 @@ def _deliver(
         return None
     store = store_live if label == "live" else store_prematch
     try:
-        result = store(matches, collected_at, allow_empty=allow_empty)
+        result = store(matches, collected_at, allow_empty=allow_empty, meta=meta)
     except Exception as exc:
         _log(f"{label} snapshot was not stored ({type(exc).__name__})")
         return False
@@ -383,6 +404,7 @@ def adopt_live_book(state: OnwinState, payload) -> bool:
         state._events = trial._events
         state.last_version = trial.last_version
         state.initialized = trial.initialized
+        state.note_catalogue()
         return bool(incoming) or state.event_count > 0
     # A full line that finishes after a newer patch must not put the
     # older coefficient back. An equal timestamp keeps the patch. An
@@ -399,6 +421,7 @@ def adopt_live_book(state: OnwinState, payload) -> bool:
         for event_id in list(state._events):
             if event_id not in present:
                 del state._events[event_id]
+        state.note_catalogue()
     state.initialized = True
     return bool(state.get_match_odds()) or state.event_count > 0
 
@@ -706,7 +729,10 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 seen_at = float(held.get("live_at") or 0)
                 if seen_at > 0:
                     collected_at = datetime.fromtimestamp(seen_at, tz=timezone.utc)
-            published = _deliver(matches, "live", collected_at)
+            meta = _catalogue_meta(state)
+            book.live_catalogue_generation = meta["catalogue_generation"]
+            book.live_catalogue_captured_at = meta["catalogue_captured_at"]
+            published = _deliver(matches, "live", collected_at, meta=meta)
             events, markets = _shape(matches)
             book.note_odds(
                 "live",
@@ -736,7 +762,10 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 seen_at = float(held.get("prematch_at") or 0)
                 if seen_at > 0:
                     collected_at = datetime.fromtimestamp(seen_at, tz=timezone.utc)
-            published = _deliver(matches, "prematch", collected_at)
+            meta = _catalogue_meta(prematch_state)
+            book.prematch_catalogue_generation = meta["catalogue_generation"]
+            book.prematch_catalogue_captured_at = meta["catalogue_captured_at"]
+            published = _deliver(matches, "prematch", collected_at, meta=meta)
             events, markets = _shape(matches)
             book.note_odds(
                 "prematch",
@@ -809,6 +838,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
             # book it belongs to. An untagged repeat used to refresh the
             # live book and leave the prematch prices untouched.
             book.note_response()
+            book.duplicate_bodies += 1
             last_body["at"] = time.time()
             trees = sports_bodies(raw)
             body = trees if len(trees) > 1 else (trees[0] if trees else None)

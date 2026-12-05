@@ -284,6 +284,43 @@ def test_a_collector_that_replaces_a_finished_catalogue_is_not_told_to_restart(t
     assert "price the site has moved does not" not in output
 
 
+def test_a_snapshot_source_stamp_is_not_replaced_by_the_receipt(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    future = (now + timedelta(days=1)).isoformat()
+    captured = (now - timedelta(minutes=40)).isoformat()
+    row = _row("prematch", now, start_time=future)
+    row["event_id"] = "evt-1"
+    row["event_status"] = "not_started"
+    row["source_home_updated_at"] = 1000
+    row["source_draw_updated_at"] = 1000
+    row["source_away_updated_at"] = 1000
+    row["catalogue_generation"] = 4
+    _snapshot(tmp_path / "pre.json", now, [row])
+    payload = json.loads((tmp_path / "pre.json").read_text(encoding="utf-8"))
+    payload["catalogue_generation"] = 4
+    payload["catalogue_captured_at"] = captured
+    payload["published_at"] = now.isoformat()
+    (tmp_path / "pre.json").write_text(json.dumps(payload), encoding="utf-8")
+    _snapshot(
+        tmp_path / "live.json",
+        now,
+        [_row("live", now, home_team="City", away_team="United", start_time=now.isoformat())],
+    )
+    (tmp_path / "status.json").write_text(
+        json.dumps({"phase": "watching", "attached": True, "feed_logic": "catalogue-generation", "code_revision": "catalogue-generation"}),
+        encoding="utf-8",
+    )
+    assert main(["--prematch", "1", "--live", "1", "--seed", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "Event ID: evt-1" in output
+    assert "Status: not_started" in output
+    assert "Catalogue generation: 4" in output
+    assert "raw 1000 (Onwin field, not a clock time)" in output
+    assert "source stamp is not a clock; age unknown" in output
+    assert "Finished:" not in output
+
+
 def test_source_time_is_not_invented():
     assert describe_source_time(None) == "UNAVAILABLE"
     assert "not a clock time" in describe_source_time(117229)

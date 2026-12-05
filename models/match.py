@@ -53,6 +53,16 @@ class MatchOdds:
     in_play: Optional[bool] = None
     event_id: Optional[str] = None
 
+    # Onwin's own outcome updatedAt, copied through unchanged. None means
+    # the source did not send one. This is never the collector clock.
+    source_home_updated_at: Optional[int] = None
+    source_draw_updated_at: Optional[int] = None
+    source_away_updated_at: Optional[int] = None
+    home_price_accepted_at: Optional[datetime] = None
+    draw_price_accepted_at: Optional[datetime] = None
+    away_price_accepted_at: Optional[datetime] = None
+    catalogue_generation: Optional[int] = None
+
     def __str__(self):
         side_label = f" [{self.side}]" if self.side else ""
         return (
