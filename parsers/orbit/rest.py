@@ -3,7 +3,7 @@ from requests import HTTPError
 
 from config import ORBIT_COOKIES, ORBIT_CSRF_TOKEN
 from parsers.orbit.access import OrbitAccessError, classify_http_status
-from parsers.orbit.proxy import requests_proxies
+from parsers.orbit.proxy import post_json
 
 BASE_URL = "https://www.orbitxch.com"
 
@@ -33,15 +33,12 @@ def _download_page(page, sports):
     }
 
     try:
-        post_kwargs = {
-            "json": payload,
-            "headers": HEADERS,
-            "timeout": 20,
-        }
-        proxies = requests_proxies()
-        if proxies is not None:
-            post_kwargs["proxies"] = proxies
-        response = requests.post(url, **post_kwargs)
+        response = post_json(
+            url,
+            json=payload,
+            headers=HEADERS,
+            timeout=20,
+        )
     except requests.RequestException as exc:
         raise OrbitAccessError(
             "network",

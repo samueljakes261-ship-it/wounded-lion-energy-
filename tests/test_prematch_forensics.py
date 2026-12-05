@@ -242,7 +242,7 @@ def test_orbit_pagination_stops_on_last_flag(monkeypatch):
             }
         )
 
-    monkeypatch.setattr("parsers.orbit_prematch.rest.requests.post", fake_post)
+    monkeypatch.setattr("parsers.orbit_prematch.rest.post_json", fake_post)
     first, first_stats = _fetch_tab_first_page("TODAY")
     assert len(pages) == 1
     assert first_stats["remaining_pages"] == [1]

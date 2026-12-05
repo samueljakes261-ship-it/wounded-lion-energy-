@@ -45,7 +45,7 @@ def test_configured_proxy_is_passed_to_http(monkeypatch):
         response.status_code = 200
         return response
 
-    monkeypatch.setattr(orbit_rest.requests, "post", fake_post)
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
     assert orbit_rest._download_page(0, [1]) == {"ok": True}
     assert captured["proxies"] == {"http": AUTH_PROXY, "https": AUTH_PROXY}
     assert captured["timeout"] == 20
@@ -66,13 +66,15 @@ def test_prematch_http_receives_proxy(monkeypatch):
         response.text = "{}"
         return response
 
-    monkeypatch.setattr(prematch_rest.requests, "post", fake_post)
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
     prematch_rest._post_page("TODAY", 0)
     assert captured["proxies"] == {"http": AUTH_PROXY, "https": AUTH_PROXY}
 
 
 def test_direct_http_does_not_pass_proxies(monkeypatch):
     monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
     captured = {}
 
     def fake_post(url, **kwargs):
@@ -83,9 +85,9 @@ def test_direct_http_does_not_pass_proxies(monkeypatch):
         response.status_code = 200
         return response
 
-    monkeypatch.setattr(orbit_rest.requests, "post", fake_post)
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
     orbit_rest._download_page(0, [1])
-    assert "proxies" not in captured
+    assert captured["proxies"] is None
 
 
 def test_configured_proxy_opens_socks_socket_for_websocket(monkeypatch):
@@ -231,12 +233,113 @@ def test_proxy_connect_failure_message_has_no_credentials(monkeypatch, capsys):
     assert "proxy-user" not in out
 
 
+def test_socks_http_failure_retries_a_direct_connection(monkeypatch):
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append(kwargs.get("proxies"))
+        if len(calls) == 1:
+            raise requests.ConnectionError("proxy down")
+        response = Mock()
+        response.json.return_value = {"ok": True}
+        response.raise_for_status.return_value = None
+        response.status_code = 200
+        return response
+
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", fake_post)
+    assert orbit_rest._download_page(0, [1]) == {"ok": True}
+    assert calls[0] == {"http": AUTH_PROXY, "https": AUTH_PROXY}
+    assert calls[1] is None
+
+
+def test_socks_websocket_failure_retries_direct(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+    calls = []
+
+    class FakeSyncProxy:
+        @classmethod
+        def from_url(cls, url):
+            return cls()
+
+        def connect(self, host, port, timeout=15):
+            raise OSError("proxy refused")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "python_socks.sync",
+        types.SimpleNamespace(Proxy=FakeSyncProxy),
+    )
+
+    async def fake_connect(url, **kwargs):
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr("parsers.orbit.client.websockets.connect", fake_connect)
+    asyncio.run(
+        open_orbit_websocket(
+            "wss://www.orbitxch.com/customer/ws/multiple-market-prices/001/abcd1234/websocket",
+            ping_interval=20,
+            ping_timeout=20,
+        )
+    )
+    assert len(calls) == 1
+    assert "sock" not in calls[0]
+    assert calls[0]["proxy"] is None
+
+
+def test_http_rejection_does_not_hide_behind_a_direct_retry(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setenv("ORBIT_SOCKS5_PROXY", AUTH_PROXY)
+
+    class Rejected(Exception):
+        def __init__(self):
+            super().__init__("rejected")
+            self.status_code = 403
+
+    class FakeSyncProxy:
+        @classmethod
+        def from_url(cls, url):
+            return cls()
+
+        def connect(self, host, port, timeout=15):
+            return object()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "python_socks.sync",
+        types.SimpleNamespace(Proxy=FakeSyncProxy),
+    )
+    calls = []
+
+    async def fake_connect(url, **kwargs):
+        calls.append(kwargs)
+        raise Rejected()
+
+    monkeypatch.setattr("parsers.orbit.client.websockets.connect", fake_connect)
+    with pytest.raises(Rejected):
+        asyncio.run(
+            open_orbit_websocket(
+                "wss://www.orbitxch.com/customer/ws/multiple-market-prices/001/abcd1234/websocket",
+                ping_interval=20,
+                ping_timeout=20,
+            )
+        )
+    assert len(calls) == 1
+    assert "sock" in calls[0]
+
+
 def test_existing_rest_403_still_classified(monkeypatch):
     monkeypatch.delenv("ORBIT_SOCKS5_PROXY", raising=False)
     response = Mock()
     response.status_code = 403
     response.raise_for_status.side_effect = requests.HTTPError(response=response)
-    monkeypatch.setattr(orbit_rest.requests, "post", lambda *a, **k: response)
+    monkeypatch.setattr("parsers.orbit.proxy._post_once", lambda *a, **k: response)
     from parsers.orbit.access import OrbitAccessError
 
     with pytest.raises(OrbitAccessError) as exc:

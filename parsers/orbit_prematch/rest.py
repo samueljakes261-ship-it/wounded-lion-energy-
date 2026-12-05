@@ -8,12 +8,11 @@ POST /customer/api/sport/details?page=&size=
 {id: 1, timeFilter: TODAY|TOMORROW|FUTURE, contextFilter: EVENT_TYPE, viewBy: TIME}
 """
 
-import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import ORBIT_COOKIES, ORBIT_CSRF_TOKEN
 from models.markets import TARGET_OU_LINE, parse_ou_line_from_name
-from parsers.orbit.proxy import requests_proxies
+from parsers.orbit.proxy import post_json
 
 BASE_URL = "https://www.orbitxch.com"
 SOCCER_EVENT_TYPE = 1
@@ -139,15 +138,12 @@ def _post_page(tab, page):
     last_error = None
     for attempt in range(3):
         try:
-            post_kwargs = {
-                "json": payload,
-                "headers": HEADERS,
-                "timeout": REQUEST_TIMEOUT,
-            }
-            proxies = requests_proxies()
-            if proxies is not None:
-                post_kwargs["proxies"] = proxies
-            response = requests.post(url, **post_kwargs)
+            response = post_json(
+                url,
+                json=payload,
+                headers=HEADERS,
+                timeout=REQUEST_TIMEOUT,
+            )
             if response.status_code >= 400:
                 body = response.text[:180].replace("\n", " ")
                 raise RuntimeError(f"HTTP {response.status_code} {body}")

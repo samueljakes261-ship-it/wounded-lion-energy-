@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 from urllib.parse import urlparse
 
+import requests
+
 _VALID_SCHEMES = {"socks5", "socks5h"}
 _logged_mode = False
 
@@ -63,6 +65,59 @@ def requests_proxies() -> dict[str, str] | None:
     if url is None:
         return None
     return {"http": url, "https": url}
+
+
+def _post_once(url, *, json, headers, timeout, proxies):
+    """One POST that cannot inherit HTTP_PROXY from the process."""
+    session = requests.Session()
+    session.trust_env = False
+    kwargs = {"json": json, "headers": headers, "timeout": timeout}
+    if proxies is not None:
+        kwargs["proxies"] = proxies
+    try:
+        return session.post(url, **kwargs)
+    finally:
+        session.close()
+
+
+def post_json(url, *, json, headers, timeout):
+    """POST an Orbit catalogue request.
+
+    The process HTTP_PROXY is never used. A configured SOCKS proxy is
+    tried first. If that connection fails, the same request is sent
+    directly so a dead proxy cannot keep both workers down.
+    """
+    proxies = requests_proxies()
+    if proxies is not None:
+        try:
+            return _post_once(
+                url,
+                json=json,
+                headers=headers,
+                timeout=timeout,
+                proxies=proxies,
+            )
+        except requests.RequestException as exc:
+            print(
+                "[ORBIT] SOCKS5 proxy request failed "
+                f"({type(exc).__name__}); trying a direct connection"
+            )
+    return _post_once(
+        url,
+        json=json,
+        headers=headers,
+        timeout=timeout,
+        proxies=None,
+    )
+
+
+def reached_http_response(exc: BaseException) -> bool:
+    """True when the failure is an HTTP answer, not a dead connection."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return True
+    response = getattr(exc, "response", None)
+    return isinstance(getattr(response, "status_code", None), int)
 
 
 def reraise_proxy_connect_failure(exc: BaseException) -> None:

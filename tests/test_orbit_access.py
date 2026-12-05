@@ -30,8 +30,7 @@ def test_rest_http_403_raises_orbit_access_error(monkeypatch):
     response.raise_for_status.side_effect = requests.HTTPError(response=response)
 
     monkeypatch.setattr(
-        orbit_rest.requests,
-        "post",
+        "parsers.orbit.proxy._post_once",
         lambda *args, **kwargs: response,
     )
 
@@ -46,8 +45,7 @@ def test_rest_http_403_raises_orbit_access_error(monkeypatch):
 
 def test_rest_network_error_is_classified(monkeypatch):
     monkeypatch.setattr(
-        orbit_rest.requests,
-        "post",
+        "parsers.orbit.proxy._post_once",
         Mock(side_effect=requests.Timeout("timed out")),
     )
 

@@ -10,7 +10,7 @@ from config import ORBIT_COOKIES
 from parsers.orbit.proxy import (
     configured_proxy_url,
     log_acquisition_mode,
-    reraise_proxy_connect_failure,
+    reached_http_response,
 )
 
 # config.ORBIT_WS_URL hardcodes a specific SockJS server-id/session-id
@@ -139,38 +139,48 @@ async def open_orbit_websocket(url, *, ping_interval, ping_timeout):
     }
     proxy_url = configured_proxy_url()
     if proxy_url is not None:
-        # Disable websockets' default proxy=True (env HTTP_PROXY).
-        # Use the same python-socks from_url path proven on the VPS.
-        connect_kwargs["proxy"] = None
-        dest = urlparse(url)
-        dest_host = dest.hostname
-        dest_port = dest.port or 443
         try:
-            from python_socks.sync import Proxy
-
-            def _open_socks():
-                return Proxy.from_url(proxy_url).connect(
-                    dest_host,
-                    dest_port,
-                    timeout=15,
-                )
-
-            sock = await asyncio.to_thread(_open_socks)
-            if hasattr(sock, "setblocking"):
-                sock.setblocking(False)
-            connect_kwargs["sock"] = sock
-            connect_kwargs["server_hostname"] = dest_host
+            return await _connect_through_socks(url, proxy_url, connect_kwargs)
         except Exception as exc:
+            if reached_http_response(exc):
+                raise
             print(
-                "[ORBIT] Orbit SOCKS5 proxy connection failed "
-                f"({type(exc).__name__})"
+                "[ORBIT] SOCKS5 proxy connection failed "
+                f"({type(exc).__name__}); trying a direct connection"
             )
-            raise ConnectionError("Orbit SOCKS5 proxy connection failed") from exc
+    return await websockets.connect(url, **connect_kwargs)
+
+
+async def _connect_through_socks(url, proxy_url, connect_kwargs):
+    """Open the SockJS socket through ORBIT_SOCKS5_PROXY.
+
+    The socket is closed if the handshake fails so a retry cannot leak it.
+    """
+    dest = urlparse(url)
+    dest_host = dest.hostname
+    dest_port = dest.port or 443
+    from python_socks.sync import Proxy
+
+    def _open_socks():
+        return Proxy.from_url(proxy_url).connect(
+            dest_host,
+            dest_port,
+            timeout=15,
+        )
+
+    sock = await asyncio.to_thread(_open_socks)
     try:
-        return await websockets.connect(url, **connect_kwargs)
-    except Exception as exc:
-        if proxy_url is not None:
-            reraise_proxy_connect_failure(exc)
+        if hasattr(sock, "setblocking"):
+            sock.setblocking(False)
+        kwargs = dict(connect_kwargs)
+        kwargs["sock"] = sock
+        kwargs["server_hostname"] = dest_host
+        return await websockets.connect(url, **kwargs)
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
         raise
 
 

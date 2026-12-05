@@ -199,10 +199,13 @@ class OrbitPrematchWorker:
                     except Exception as reconnect_exc:
                         print(
                             f"[ORBIT PREMATCH] socket reconnect failed "
-                            f"({type(reconnect_exc).__name__}: {reconnect_exc}); "
+                            f"({type(reconnect_exc).__name__}); "
                             "keeping catalogue and retrying"
                         )
                         self._state["status"] = "reconnecting"
+                        self._state["error"] = (
+                            f"{type(reconnect_exc).__name__}: socket reconnect failed"
+                        )
                         self._state["feed_healthy"] = False
                         self._state["consecutive_failures"] += 1
                         await asyncio.sleep(reconnect_delay(backoff, random.random()))
