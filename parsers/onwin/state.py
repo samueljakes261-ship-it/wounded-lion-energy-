@@ -36,6 +36,10 @@ from parsers.onwin.parser import (
 
 # Same cut as the prematch parser: a live or finished event is not a
 # prematch price. An unknown or not-yet-started status stays in the book.
+# updatedAt at or above this is a unix millisecond clock. A smaller
+# number is Onwin's own counter. The two cannot be ordered.
+_CLOCK_STAMP = 1_000_000_000_000
+
 _PREMATCH_EXCLUDED_STATUSES = {
     "in_progress",
     "finished",
@@ -70,6 +74,9 @@ class OnwinEventState:
     home_updated_at: int | None = None
     draw_updated_at: int | None = None
     away_updated_at: int | None = None
+    home_received_at: datetime | None = None
+    draw_received_at: datetime | None = None
+    away_received_at: datetime | None = None
     home_locked: bool = False
     draw_locked: bool = False
     away_locked: bool = False
@@ -104,6 +111,12 @@ class OnwinState:
         # how many events the most recent apply_update() payload
         # actually contained, for terminal status logging.
         self.last_update_event_count: int = 0
+        # A later coefficient that was kept off the book because its
+        # updatedAt was an older value on the same scale.
+        self.prices_refused: int = 0
+        # A coefficient applied even though its updatedAt could not be
+        # ordered against the stored one (a clock versus a small counter).
+        self.prices_applied_unordered: int = 0
         # Patches that arrive before the first catalogue. They are merged
         # after that catalogue so a fast gap is not thrown away.
         self._early_updates: list = []
@@ -230,31 +243,37 @@ class OnwinState:
         if existing is None:
             return candidate
 
-        home_odds, home_updated_at, took_home = self._pick_newer(
+        received = datetime.now(timezone.utc)
+        home_odds, home_updated_at, took_home, home_note = self._pick_newer(
             existing.home_odds, existing.home_updated_at,
             candidate.home_odds, candidate.home_updated_at,
             allow_equal=allow_equal,
         )
-        draw_odds, draw_updated_at, took_draw = self._pick_newer(
+        draw_odds, draw_updated_at, took_draw, draw_note = self._pick_newer(
             existing.draw_odds, existing.draw_updated_at,
             candidate.draw_odds, candidate.draw_updated_at,
             allow_equal=allow_equal,
         )
-        away_odds, away_updated_at, took_away = self._pick_newer(
+        away_odds, away_updated_at, took_away, away_note = self._pick_newer(
             existing.away_odds, existing.away_updated_at,
             candidate.away_odds, candidate.away_updated_at,
             allow_equal=allow_equal,
         )
-        ou_over, ou_updated_at, took_over = self._pick_newer(
+        self._note_pick(home_note, existing.home_odds, candidate.home_odds)
+        self._note_pick(draw_note, existing.draw_odds, candidate.draw_odds)
+        self._note_pick(away_note, existing.away_odds, candidate.away_odds)
+        ou_over, ou_updated_at, took_over, over_note = self._pick_newer(
             existing.ou_over, existing.ou_updated_at,
             candidate.ou_over, candidate.ou_updated_at,
             allow_equal=allow_equal,
         )
-        ou_under, ou_under_updated_at, took_under = self._pick_newer(
+        ou_under, ou_under_updated_at, took_under, under_note = self._pick_newer(
             existing.ou_under, existing.ou_under_updated_at,
             candidate.ou_under, candidate.ou_under_updated_at,
             allow_equal=allow_equal,
         )
+        self._note_pick(over_note, existing.ou_over, candidate.ou_over)
+        self._note_pick(under_note, existing.ou_under, candidate.ou_under)
         if (took_over or took_under) and candidate.ou_line is not None:
             ou_line = candidate.ou_line
         else:
@@ -278,6 +297,18 @@ class OnwinState:
             home_updated_at=home_updated_at,
             draw_updated_at=draw_updated_at,
             away_updated_at=away_updated_at,
+            home_received_at=(
+                received if took_home and home_odds != existing.home_odds
+                else existing.home_received_at
+            ),
+            draw_received_at=(
+                received if took_draw and draw_odds != existing.draw_odds
+                else existing.draw_received_at
+            ),
+            away_received_at=(
+                received if took_away and away_odds != existing.away_odds
+                else existing.away_received_at
+            ),
             home_locked=candidate.home_locked if took_home else existing.home_locked,
             draw_locked=candidate.draw_locked if took_draw else existing.draw_locked,
             away_locked=candidate.away_locked if took_away else existing.away_locked,
@@ -306,6 +337,12 @@ class OnwinState:
                 return None
         return None
 
+    def _note_pick(self, note: str, old_val, new_val) -> None:
+        if note == "unordered" and new_val is not None and new_val != old_val:
+            self.prices_applied_unordered += 1
+        elif note == "older" and new_val is not None and new_val != old_val:
+            self.prices_refused += 1
+
     @staticmethod
     def _pick_newer(old_val, old_ts, new_val, new_ts, *, allow_equal: bool = True):
         """
@@ -316,24 +353,34 @@ class OnwinState:
           -> keep the old value. This is the ABSENCE RULE.
         - No usable timestamps to compare -> trust the new value, since
           it was still present in a response.
-        - A live patch may replace an equal timestamp. A later catalogue
-          may not, or it puts the opening price back on top of the patch.
-        - An older timestamp never wins.
+        - A unix-millisecond stamp and a small counter are not ordered.
+          A live patch takes the new coefficient. A later catalogue does
+          not, or the opening number replaces the patch.
+        - On one scale, a live patch may replace an equal timestamp. A
+          later catalogue may not.
+        - An older timestamp on that same scale never wins.
         """
 
         if new_val is None:
-            return old_val, OnwinState._as_timestamp(old_ts), False
+            return old_val, OnwinState._as_timestamp(old_ts), False, ""
 
         old_ts = OnwinState._as_timestamp(old_ts)
         new_ts = OnwinState._as_timestamp(new_ts)
 
         if old_val is None or old_ts is None or new_ts is None:
-            return new_val, new_ts, True
+            return new_val, new_ts, True, ""
+
+        old_clock = old_ts >= _CLOCK_STAMP
+        new_clock = new_ts >= _CLOCK_STAMP
+        if old_clock != new_clock:
+            if allow_equal:
+                return new_val, new_ts, True, "unordered"
+            return old_val, old_ts, False, ""
 
         if new_ts > old_ts or (allow_equal and new_ts == old_ts):
-            return new_val, new_ts, True
+            return new_val, new_ts, True, ""
 
-        return old_val, old_ts, False
+        return old_val, old_ts, False, "older"
 
     # ------------------------------------------------------------------
     # Payload walking (shared by load_initial and apply_update)
@@ -445,6 +492,7 @@ class OnwinState:
         ):
             return None
 
+        received = datetime.now(timezone.utc)
         return OnwinEventState(
             event_id=event_id,
             competition=competition,
@@ -460,6 +508,9 @@ class OnwinState:
             home_updated_at=home_updated_at,
             draw_updated_at=draw_updated_at,
             away_updated_at=away_updated_at,
+            home_received_at=received if home_odds is not None else None,
+            draw_received_at=received if draw_odds is not None else None,
+            away_received_at=received if away_odds is not None else None,
             home_locked=home_locked,
             draw_locked=draw_locked,
             away_locked=away_locked,

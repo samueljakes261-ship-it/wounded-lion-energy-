@@ -938,3 +938,62 @@ def test_prematch_catalogue_matches_the_parser_coefficients():
     parsed = parse_prematch(payload)
     stored = OnwinState().accept_prematch(payload, "snapshot")
     assert _prices(stored) == _prices(parsed)
+
+
+def test_a_short_outcome_name_updates_the_catalogue_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    gap = make_event(include_market=False)
+    gap["scopes"]["normal_time--0"] = {
+        "markets": {
+            "score_1x2--nil": {
+                "outcomes": {
+                    "p1": {"coefficient": 1.55, "updatedAt": 2000},
+                }
+            }
+        }
+    }
+    state.apply_update(make_payload({"e1": gap}, versions=[2]))
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.55
+    assert row.draw_odds == 3.40
+    assert row.away_odds == 4.50
+
+
+def test_a_counter_patch_replaces_a_clock_catalogue_price():
+    state = OnwinState()
+    state.load_initial(make_payload({"e1": make_event(odds=(26.0, 7.9, 2.05, 1_765_000_000_000))}))
+    state.apply_update(make_payload(
+        {"e1": make_event(odds=(3.30, 3.90, 2.05, 1200))},
+        versions=[2],
+    ))
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 3.30
+    assert row.draw_odds == 3.90
+    assert row.away_odds == 2.05
+    assert state.prices_applied_unordered == 2
+    stored = state.get_event("e1")
+    assert stored.home_received_at is not None
+    assert stored.away_received_at is None or stored.away_odds == 2.05
+
+
+def test_a_clock_catalogue_does_not_roll_back_a_counter_patch():
+    state = OnwinState()
+    opening = make_payload(
+        {"e1": make_event(status="not_started", odds=(3.30, 3.90, 2.05, 1200))},
+        versions=[2],
+    )
+    state.accept_prematch(opening, "snapshot")
+    patched = make_payload(
+        {"e1": make_event(status="not_started", odds=(3.10, 3.90, 2.05, 1300))},
+        versions=[3],
+    )
+    state.accept_prematch(patched, "update")
+    replayed = make_payload(
+        {"e1": make_event(status="not_started", odds=(26.0, 7.9, 2.05, 1_765_000_000_000))},
+        versions=[4],
+    )
+    book = state.accept_prematch(replayed, "snapshot")
+    assert book[0].home_odds == 3.10
+    assert book[0].draw_odds == 3.90
+    assert state.prices_refused == 0

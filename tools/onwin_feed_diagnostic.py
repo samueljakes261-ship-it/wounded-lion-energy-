@@ -63,6 +63,10 @@ def record_observation(live_state, prematch_state, *, kind: str, lane: str, path
         "live_version": getattr(live_state, "last_version", None),
         "prematch_version": getattr(prematch_state, "last_version", None),
         "events": events,
+        "prices_refused_as_older": int(getattr(live_state, "prices_refused", 0) or 0)
+        + int(getattr(prematch_state, "prices_refused", 0) or 0),
+        "prices_applied_unordered": int(getattr(live_state, "prices_applied_unordered", 0) or 0)
+        + int(getattr(prematch_state, "prices_applied_unordered", 0) or 0),
     }
     destination = observation_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +161,8 @@ def format_report(observation: dict, *, prematch: int, live: int, rng: random.Ra
             f"Source timestamps available: {_timestamp_label(source_times, prematch_sample + live_sample)}",
             "Parsing errors: 0",
             f"Missing 1X2 outcomes: {missing}",
+            f"Prices refused because an older same-scale stamp was kept: {int(observation.get('prices_refused_as_older') or 0)}",
+            f"Prices applied when the source stamps could not be ordered: {int(observation.get('prices_applied_unordered') or 0)}",
             f"Collector receive age: {float(observation.get('age_seconds') or 0):.1f}s",
             f"Production live snapshot file age: {_snapshot_age(live_snapshot_path())}",
             f"Production prematch snapshot file age: {_snapshot_age(prematch_snapshot_path())}",
@@ -231,6 +237,9 @@ def _events_from(state, feed: str) -> list[dict]:
                 "home_locked": bool(event.home_locked),
                 "draw_locked": bool(event.draw_locked),
                 "away_locked": bool(event.away_locked),
+                "home_received_at": _iso_dt(getattr(event, "home_received_at", None)),
+                "draw_received_at": _iso_dt(getattr(event, "draw_received_at", None)),
+                "away_received_at": _iso_dt(getattr(event, "away_received_at", None)),
             }
         )
     return rows
@@ -272,6 +281,9 @@ def _section(rows: list[dict], received: datetime | None) -> list[str]:
         lines.append(f"   Draw source updatedAt: {describe_source_time(row.get('draw_updated_at'))}")
         lines.append(f"   Away source updatedAt: {describe_source_time(row.get('away_updated_at'))}")
         lines.append(f"   Collector received: {_clock(received)}")
+        lines.append(f"   Home price accepted: {_clock(_parse_time(row.get('home_received_at')))}")
+        lines.append(f"   Draw price accepted: {_clock(_parse_time(row.get('draw_received_at')))}")
+        lines.append(f"   Away price accepted: {_clock(_parse_time(row.get('away_received_at')))}")
         lines.append("   Parsed: YES")
     return lines
 
@@ -317,6 +329,14 @@ def _timestamp_label(present: list, rows: list) -> str:
 
 def _version(value) -> str:
     return "UNAVAILABLE" if value is None else str(value)
+
+
+def _iso_dt(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
 
 
 def _clock(value: datetime | None) -> str:

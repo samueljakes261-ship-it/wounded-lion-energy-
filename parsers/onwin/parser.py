@@ -130,9 +130,9 @@ def extract_1x2_market(event: dict):
 
     outcomes = match_1x2.get("outcomes", {})
 
-    home_outcome = outcomes.get("outcome::p1")
-    draw_outcome = outcomes.get("outcome::draw")
-    away_outcome = outcomes.get("outcome::p2")
+    home_outcome = _named_outcome(outcomes, "outcome::p1", "p1")
+    draw_outcome = _named_outcome(outcomes, "outcome::draw", "draw")
+    away_outcome = _named_outcome(outcomes, "outcome::p2", "p2")
 
     # A valid 1X2 market must contain all three outcomes.
     if not home_outcome or not draw_outcome or not away_outcome:
@@ -164,6 +164,22 @@ def extract_1x2_market(event: dict):
     )
 
 
+def _named_outcome(outcomes: dict, *keys):
+    """The first present outcome.
+
+    The catalogue uses outcome::p1. A later gap often sends the same
+    selection as p1. Requiring the long name left the catalogue price
+    in place after the site had already moved it.
+    """
+    if not isinstance(outcomes, dict):
+        return None
+    for key in keys:
+        outcome = outcomes.get(key)
+        if isinstance(outcome, dict) and outcome.get("coefficient") is not None:
+            return outcome
+    return None
+
+
 def extract_1x2_present(event: dict) -> dict | None:
     """Whichever 1X2 prices this body actually carries.
 
@@ -187,13 +203,13 @@ def extract_1x2_present(event: dict) -> dict | None:
     if not isinstance(outcomes, dict):
         return None
     found = {}
-    for key, name in (
-        ("outcome::p1", "p1"),
-        ("outcome::draw", "draw"),
-        ("outcome::p2", "p2"),
+    for name, keys in (
+        ("p1", ("outcome::p1", "p1")),
+        ("draw", ("outcome::draw", "draw")),
+        ("p2", ("outcome::p2", "p2")),
     ):
-        outcome = outcomes.get(key)
-        if not isinstance(outcome, dict):
+        outcome = _named_outcome(outcomes, *keys)
+        if outcome is None:
             continue
         raw = outcome.get("coefficient")
         if raw is None:
