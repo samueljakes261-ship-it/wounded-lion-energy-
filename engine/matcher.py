@@ -32,44 +32,26 @@ class EventMatcher:
 
         return first_word[:3]
 
+    def same_event_key(self, match: MatchOdds) -> tuple:
+        """Identity used by is_same_event. 3-character prefixes stay.
+
+        Sport treats soccer and football as one. Feed type stays in the
+        key so a live quote never groups with a prematch quote.
+        """
+        sport = match.sport.lower()
+        if sport == "soccer":
+            sport = "football"
+        feed = getattr(match, "feed_type", "live") or "live"
+        return (
+            sport,
+            feed,
+            self._prefix(match.home_team),
+            self._prefix(match.away_team),
+        )
+
     def is_same_event(
         self,
         match1: MatchOdds,
         match2: MatchOdds,
     ) -> bool:
-
-        #
-        # Football == Soccer
-        #
-
-        sport1 = match1.sport.lower()
-        sport2 = match2.sport.lower()
-
-        if sport1 == "soccer":
-            sport1 = "football"
-
-        if sport2 == "soccer":
-            sport2 = "football"
-
-        if sport1 != sport2:
-            return False
-
-        #
-        # Normalize home and away teams
-        #
-
-        home1 = self._prefix(match1.home_team)
-        away1 = self._prefix(match1.away_team)
-
-        home2 = self._prefix(match2.home_team)
-        away2 = self._prefix(match2.away_team)
-
-        #
-        # Compare home + away teams
-        #
-
-        return (
-            home1 == home2
-            and
-            away1 == away2
-        )
+        return self.same_event_key(match1) == self.same_event_key(match2)
