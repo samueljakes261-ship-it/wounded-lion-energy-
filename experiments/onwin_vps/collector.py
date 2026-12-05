@@ -49,7 +49,7 @@ from parsers.onwin.local_collector import (
 )
 from parsers.onwin.prematch_snapshot import peek_stored as peek_prematch
 from parsers.onwin.prematch_snapshot import store_local_snapshot as store_prematch
-from tools.onwin_feed_diagnostic import record_observation
+from tools.onwin_feed_diagnostic import observation_path, record_observation
 from parsers.onwin.remote_snapshot import peek_stored as peek_live
 from parsers.onwin.remote_snapshot import store_local_snapshot as store_live
 from parsers.onwin.state import OnwinState
@@ -698,6 +698,8 @@ def run_forever(book: CollectionBook | None = None) -> int:
         if looks_like_onwin_feed(url):
             book.note_api(_safe_path(url))
 
+    noted_observation = {"logged": False}
+
     def _observe(kind_name: str, lane_name: str, url: str) -> None:
         try:
             record_observation(
@@ -708,7 +710,12 @@ def run_forever(book: CollectionBook | None = None) -> int:
                 path=_safe_path(url),
             )
         except Exception as exc:
-            _log(f"feed observation skipped ({type(exc).__name__})")
+            detail = str(exc).replace("\n", " ")[:160]
+            _log(f"feed observation skipped ({type(exc).__name__}: {detail})")
+            return
+        if not noted_observation["logged"]:
+            noted_observation["logged"] = True
+            _log(f"feed observation file {observation_path()}")
 
     def apply_captured(url: str, raw, lane: str, kind: str | None = None) -> None:
         try:

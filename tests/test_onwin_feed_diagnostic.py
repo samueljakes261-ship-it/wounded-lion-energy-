@@ -1,10 +1,53 @@
-"""The Onwin feed diagnostic reads the collector stream, not the dashboard."""
+"""The Onwin feed diagnostic reads the collector, not the dashboard."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from parsers.onwin.state import OnwinState
 from tests.test_onwin_state import make_event, make_payload
 from tools.onwin_feed_diagnostic import describe_source_time, main, record_observation
+
+
+def _isolate(monkeypatch, tmp_path):
+    monkeypatch.setenv("ONWIN_FEED_OBSERVATION", str(tmp_path / "obs.json"))
+    monkeypatch.setenv("ONWIN_REMOTE_SNAPSHOT", str(tmp_path / "live.json"))
+    monkeypatch.setenv("ONWIN_PREMATCH_REMOTE_SNAPSHOT", str(tmp_path / "pre.json"))
+    monkeypatch.setenv("ONWIN_COLLECTOR_STATUS", str(tmp_path / "status.json"))
+
+
+def _snapshot(path, collected, matches):
+    stamp = collected.astimezone(timezone.utc).isoformat()
+    path.write_text(
+        json.dumps(
+            {
+                "collected_at": stamp,
+                "received_at": stamp,
+                "count": len(matches),
+                "matches": matches,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _row(feed, collected, **overrides):
+    stamp = collected.astimezone(timezone.utc).isoformat()
+    row = {
+        "bookmaker": "OnWin",
+        "competition": "Premier League",
+        "sport": "football",
+        "market": "1X2",
+        "home_team": "Alpha",
+        "away_team": "Beta",
+        "home_odds": 2.10,
+        "draw_odds": 3.20,
+        "away_odds": 3.40,
+        "start_time": stamp,
+        "collected_at": stamp,
+        "feed_type": feed,
+    }
+    row.update(overrides)
+    return row
 
 
 def _books():
@@ -28,7 +71,7 @@ def _books():
 
 
 def test_a_fresh_stream_sample_prints_source_and_collector_times(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ONWIN_FEED_OBSERVATION", str(tmp_path / "obs.json"))
+    _isolate(monkeypatch, tmp_path)
     live, prematch = _books()
     record_observation(
         live,
@@ -53,7 +96,7 @@ def test_a_fresh_stream_sample_prints_source_and_collector_times(tmp_path, monke
 
 
 def test_an_old_observation_is_refused(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ONWIN_FEED_OBSERVATION", str(tmp_path / "obs.json"))
+    _isolate(monkeypatch, tmp_path)
     live, prematch = _books()
     record_observation(
         live,
@@ -71,11 +114,108 @@ def test_an_old_observation_is_refused(tmp_path, monkeypatch, capsys):
 
 
 def test_a_missing_observation_is_refused(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
     monkeypatch.setenv("ONWIN_FEED_OBSERVATION", str(tmp_path / "missing.json"))
     assert main([]) == 2
     output = capsys.readouterr().out
     assert "does not read the dashboard cache" in output
     assert "Fresh source data confirmed: NO" in output
+
+
+def test_a_current_snapshot_is_printed_when_the_stream_file_is_missing(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    _snapshot(
+        tmp_path / "pre.json",
+        now,
+        [
+            _row("prematch", now, home_team="Alpha", away_team="Beta"),
+            _row(
+                "prematch",
+                now,
+                market="over_under",
+                line=2.5,
+                home_odds=1.85,
+                draw_odds=0.0,
+                away_odds=1.95,
+            ),
+        ],
+    )
+    _snapshot(
+        tmp_path / "live.json",
+        now,
+        [_row("live", now, home_team="City", away_team="United", home_odds=1.70, draw_odds=3.60, away_odds=4.80)],
+    )
+    (tmp_path / "status.json").write_text(
+        json.dumps(
+            {
+                "phase": "watching",
+                "attached": True,
+                "responses_received": 12,
+                "get_main_line_seen": 2,
+                "updates_seen": 9,
+                "live_events": 1,
+                "prematch_events": 1,
+                "last_live_success": now.isoformat(),
+                "last_prematch_success": now.isoformat(),
+                "last_error": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--prematch", "10", "--live", "5", "--seed", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "Alpha vs Beta" in output
+    assert "City vs United" in output
+    assert "Home: 2.10" in output
+    assert "Over/Under 2.5: Over 1.85, Under 1.95" in output
+    assert "Draw: 0.00" not in output
+    assert "Collection mode: COLLECTOR SNAPSHOT" in output
+    assert "Cached data used: NO" in output
+    assert "Fresh source data confirmed: NO" in output
+    assert "Collector receipt confirmed: YES" in output
+    assert "Source update time: UNAVAILABLE" in output
+    assert "Event ID: UNAVAILABLE" in output
+    assert "Match clock: UNAVAILABLE" in output
+    assert "Collector phase: watching" in output
+    assert "cached_opportunities" not in output
+
+
+def test_a_fresh_stream_is_preferred_over_a_different_snapshot_price(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    live, prematch = _books()
+    record_observation(
+        live,
+        prematch,
+        kind="update",
+        lane="prematch",
+        path="/get_main_line_gap.erisgaming",
+        now=datetime.now(timezone.utc),
+    )
+    now = datetime.now(timezone.utc)
+    _snapshot(
+        tmp_path / "pre.json",
+        now,
+        [_row("prematch", now, home_odds=9.99, draw_odds=9.99, away_odds=9.99)],
+    )
+    assert main(["--prematch", "10", "--live", "5", "--seed", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "Home: 2.10" in output
+    assert "9.99" not in output
+    assert "Collection mode: STREAM" in output
+
+
+def test_a_stale_snapshot_is_not_printed(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    _snapshot(tmp_path / "pre.json", old, [_row("prematch", old, home_odds=8.00)])
+    _snapshot(tmp_path / "live.json", old, [_row("live", old, home_team="City", away_team="United", home_odds=8.00)])
+    assert main(["--prematch", "10", "--live", "5"]) == 2
+    output = capsys.readouterr().out
+    assert "Fresh source data confirmed: NO" in output
+    assert "outside the" in output
+    assert "8.00" not in output
+    assert "Alpha vs Beta" not in output
 
 
 def test_source_time_is_not_invented():
