@@ -178,6 +178,7 @@ def test_a_current_snapshot_is_printed_when_the_stream_file_is_missing(tmp_path,
     assert "Collector receipt confirmed: YES" in output
     assert "Source update time: UNAVAILABLE" in output
     assert "Event ID: UNAVAILABLE" in output
+    assert "running process started before a finished catalogue is replaced" in output
     assert "Match clock: UNAVAILABLE" in output
     assert "Collector phase: watching" in output
     assert "cached_opportunities" not in output
@@ -256,6 +257,31 @@ def test_a_match_that_has_already_kicked_off_is_not_sampled(tmp_path, monkeypatc
     assert "already kicked off" in output
     assert "Prematch events whose kickoff has passed: 1" in output
     assert "Live events whose kickoff has passed: 1" in output
+    assert "price the site has moved does not" in output
+
+
+def test_a_collector_that_replaces_a_finished_catalogue_is_not_told_to_restart(tmp_path, monkeypatch, capsys):
+    _isolate(monkeypatch, tmp_path)
+    now = datetime.now(timezone.utc)
+    future = now + timedelta(days=1)
+    _snapshot(
+        tmp_path / "pre.json",
+        now,
+        [_row("prematch", now, start_time=future.isoformat())],
+    )
+    _snapshot(
+        tmp_path / "live.json",
+        now,
+        [_row("live", now, home_team="City", away_team="United", start_time=now.isoformat())],
+    )
+    (tmp_path / "status.json").write_text(
+        json.dumps({"phase": "watching", "attached": True, "feed_logic": "replace-finished-catalogue"}),
+        encoding="utf-8",
+    )
+    assert main(["--prematch", "1", "--live", "1", "--seed", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "finished catalogue is replaced" not in output
+    assert "price the site has moved does not" not in output
 
 
 def test_source_time_is_not_invented():

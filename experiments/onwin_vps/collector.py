@@ -38,7 +38,11 @@ from experiments.onwin_vps.book import CollectionBook
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
 from experiments.onwin_vps.safety import OnwinVpsGuardError, validate_target
 from parsers.kolay90_prematch.login import is_challenge_text, read_tab_quickly
-from parsers.onwin.kickoff import catalogue_needs_reload, kickoff_is_current
+from parsers.onwin.kickoff import (
+    catalogue_needs_reload,
+    catalogue_prices_are_current,
+    kickoff_is_current,
+)
 from parsers.onwin.local_collector import (
     _open_tabs,
     feed_kind,
@@ -620,11 +624,12 @@ def run_forever(book: CollectionBook | None = None) -> int:
         if age < -30 or age > hold_seconds or not matches:
             return
         current, passed = _split_kickoffs(matches, lane)
-        if not current:
+        if not catalogue_prices_are_current(len(current), passed, lane):
             _deliver([], lane, allow_empty=True)
             _log(
-                f"stored {lane} odds are {passed} matches that have already kicked off. "
-                "The snapshot was cleared."
+                f"stored {lane} odds came from a catalogue of matches that have already kicked off "
+                f"({passed} finished, {len(current)} still listed). "
+                "The snapshot was cleared so those prices are not served."
             )
             return
         held[lane] = list(current)
@@ -644,20 +649,26 @@ def run_forever(book: CollectionBook | None = None) -> int:
     def remember(lane: str, matches) -> str:
         """Hold the rows that are still on this feed.
 
-        "current" is a book to publish. "finished" means every row has
-        already kicked off, and the previous book was dropped. "unchanged"
-        means this body had no rows, so the held book stays.
+        "current" is a book to publish. "finished" means the body is a
+        catalogue of matches that have already kicked off, so the
+        snapshot is cleared instead of keeping the rows that have not.
+        "unchanged" means this body had no rows, so the held book stays.
         """
         current, passed = _split_kickoffs(matches, lane)
         if not current and passed == 0:
             return "unchanged"
+        # The events still to come were priced in the same catalogue as
+        # the ones that have already kicked off. Publishing only those
+        # rows kept the prices the site has since moved.
+        if not catalogue_prices_are_current(len(current), passed, lane):
+            with publish_lock:
+                held[lane] = []
+                held[lane + "_at"] = 0.0
+            return "finished"
         with publish_lock:
             held[lane] = list(current)
-            if current:
-                held[lane + "_at"] = time.time()
-        if current:
-            return "current"
-        return "finished"
+            held[lane + "_at"] = time.time()
+        return "current"
 
     def _publish_held(lane: str, outcome: str, *, from_network: bool) -> None:
         if outcome == "current":
@@ -753,6 +764,7 @@ def run_forever(book: CollectionBook | None = None) -> int:
             _log(f"snapshot rewrite skipped ({type(exc).__name__})")
 
     seen_payloads: set[str] = set()
+    noted_dead = {"live": False, "prematch": False}
 
     def _note_feed_url(url: str) -> None:
         lowered = (url or "").lower()
@@ -811,9 +823,25 @@ def run_forever(book: CollectionBook | None = None) -> int:
             )
             wrote = False
             for fresh in targets:
-                if not held.get(fresh):
+                rows = held.get(fresh) or []
+                if not rows:
                     continue
-                outcome = remember(fresh, held[fresh])
+                current_rows, passed = _split_kickoffs(rows, fresh)
+                if not catalogue_prices_are_current(len(current_rows), passed, fresh):
+                    # The same bytes were moving the receipt to now. The
+                    # engine then kept every price in that finished
+                    # catalogue, including prices the site had moved.
+                    if not noted_dead[fresh]:
+                        noted_dead[fresh] = True
+                        _log(
+                            f"{fresh} catalogue is matches that have already kicked off "
+                            f"({passed} finished, {len(current_rows)} still listed). "
+                            "That book was cleared."
+                        )
+                    outcome = remember(fresh, rows)
+                    _publish_held(fresh, outcome, from_network=False)
+                    continue
+                outcome = remember(fresh, rows)
                 _publish_held(fresh, outcome, from_network=True)
                 wrote = wrote or outcome == "current"
             if not wrote:
@@ -1055,13 +1083,16 @@ def run_forever(book: CollectionBook | None = None) -> int:
 
                 def _lane_catalogue_is_stale(lane_name: str) -> bool:
                     book_state = state if lane_name == "live" else prematch_state
-                    if not book_state.initialized:
-                        return False
-                    rows = (
-                        book_state.get_match_odds()
-                        if lane_name == "live"
-                        else book_state.get_prematch_match_odds()
-                    )
+                    if book_state.initialized:
+                        rows = (
+                            book_state.get_match_odds()
+                            if lane_name == "live"
+                            else book_state.get_prematch_match_odds()
+                        )
+                    else:
+                        # The stored file can be a finished catalogue before
+                        # the first body of this process arrives.
+                        rows = list(held.get(lane_name) or [])
                     current, passed = _split_kickoffs(rows, lane_name)
                     return catalogue_needs_reload(len(current), passed, lane_name)
                 saw_challenge = {"live": False, "prematch": False}

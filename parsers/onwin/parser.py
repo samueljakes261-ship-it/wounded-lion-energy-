@@ -16,6 +16,10 @@ ONWIN_1X2_SCOPE = "normal_time--0"
 ONWIN_1X2_MARKET = "score_1x2--nil"
 _MIN_OU_ODDS = 1.01
 _MAX_OU_ODDS = 100.0
+# Same cut as OnwinState: a unix-millisecond stamp and a small counter
+# are not an order. A gap that sends both names uses the short one for
+# the price that just moved.
+_CLOCK_STAMP = 1_000_000_000_000
 
 
 def _as_price(raw):
@@ -44,8 +48,8 @@ def extract_ou_2_5(event: dict) -> tuple[float, float, float, int | None] | None
         outcomes = market.get("outcomes") or {}
         if not isinstance(outcomes, dict):
             continue
-        over = outcomes.get("outcome::over") or outcomes.get("over")
-        under = outcomes.get("outcome::under") or outcomes.get("under")
+        over = _named_outcome(outcomes, "outcome::over", "over")
+        under = _named_outcome(outcomes, "outcome::under", "under")
         if not isinstance(over, dict) or not isinstance(under, dict):
             continue
         line = parse_ou_line_from_name(str(key))
@@ -164,20 +168,62 @@ def extract_1x2_market(event: dict):
     )
 
 
+def _stamp(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return int(float(text))
+        except ValueError:
+            return None
+    return None
+
+
+def _stamp_is_newer(candidate, current) -> bool | None:
+    """True when candidate is later on the same scale.
+
+    None means the two stamps cannot be ordered, or one of them is missing.
+    """
+    candidate_ts = _stamp(candidate)
+    current_ts = _stamp(current)
+    if candidate_ts is None or current_ts is None:
+        return None
+    if (candidate_ts >= _CLOCK_STAMP) != (current_ts >= _CLOCK_STAMP):
+        return None
+    if candidate_ts == current_ts:
+        return False
+    return candidate_ts > current_ts
+
+
 def _named_outcome(outcomes: dict, *keys):
-    """The first present outcome.
+    """The outcome whose price should be read.
 
     The catalogue uses outcome::p1. A later gap often sends the same
-    selection as p1. Requiring the long name left the catalogue price
-    in place after the site had already moved it.
+    selection as p1, sometimes beside the long name. Keeping the long
+    name whenever it was present left that selection on the catalogue
+    price after the site had moved it. A later stamp on the same scale
+    wins. When the stamps cannot be ordered, the later key wins: that
+    is the gap name.
     """
     if not isinstance(outcomes, dict):
         return None
+    chosen = None
     for key in keys:
         outcome = outcomes.get(key)
-        if isinstance(outcome, dict) and outcome.get("coefficient") is not None:
-            return outcome
-    return None
+        if not isinstance(outcome, dict) or outcome.get("coefficient") is None:
+            continue
+        if chosen is None:
+            chosen = outcome
+            continue
+        newer = _stamp_is_newer(outcome.get("updatedAt"), chosen.get("updatedAt"))
+        if newer is True or newer is None:
+            chosen = outcome
+    return chosen
 
 
 def extract_1x2_present(event: dict) -> dict | None:
@@ -241,8 +287,8 @@ def extract_ou_present(event: dict) -> dict | None:
             continue
         found = {"line": TARGET_OU_LINE}
         for name, outcome in (
-            ("over", outcomes.get("outcome::over") or outcomes.get("over")),
-            ("under", outcomes.get("outcome::under") or outcomes.get("under")),
+            ("over", _named_outcome(outcomes, "outcome::over", "over")),
+            ("under", _named_outcome(outcomes, "outcome::under", "under")),
         ):
             if not isinstance(outcome, dict) or outcome.get("coefficient") is None:
                 continue

@@ -3,7 +3,11 @@
 from datetime import datetime, timedelta, timezone
 
 from experiments.onwin_vps.cdp_frames import CdpFrameFeed
-from parsers.onwin.kickoff import catalogue_needs_reload, kickoff_is_current
+from parsers.onwin.kickoff import (
+    catalogue_needs_reload,
+    catalogue_prices_are_current,
+    kickoff_is_current,
+)
 from parsers.onwin.remote_snapshot import peek_stored, store_local_snapshot
 
 
@@ -24,6 +28,16 @@ def test_a_catalogue_of_finished_matches_needs_a_reload():
     assert catalogue_needs_reload(4, 0, "live") is False
     assert catalogue_needs_reload(200, 1100, "prematch") is True
     assert catalogue_needs_reload(500, 10, "prematch") is False
+
+
+def test_prices_from_a_finished_catalogue_are_not_current():
+    # The collector file held 152 events still to kick off and 1148
+    # whose kickoff had passed. The 152 prices came from that same file.
+    assert catalogue_prices_are_current(152, 1148, "prematch") is False
+    assert catalogue_prices_are_current(500, 10, "prematch") is True
+    assert catalogue_prices_are_current(0, 9, "live") is False
+    assert catalogue_prices_are_current(4, 1, "live") is True
+    assert catalogue_prices_are_current(0, 0, "prematch") is False
 
 
 def test_an_empty_snapshot_can_replace_a_finished_book(tmp_path, monkeypatch):

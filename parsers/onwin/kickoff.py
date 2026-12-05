@@ -56,3 +56,17 @@ def catalogue_needs_reload(current: int, passed: int, feed: str) -> bool:
     if feed == "live":
         return current == 0
     return passed > current
+
+
+def catalogue_prices_are_current(current: int, passed: int, feed: str) -> bool:
+    """True when the rows still listed were not priced in a finished catalogue.
+
+    A file can hold 152 events that have not kicked off and 1148 that have.
+    Those 152 prices were taken at the same time as the finished ones. A
+    price the site has not moved still matches. A price the site has moved
+    does not. That file is not a current price source, and repeating its
+    bytes must not move the receipt to now.
+    """
+    if current <= 0:
+        return False
+    return not catalogue_needs_reload(current, passed, feed)

@@ -29,7 +29,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from models.markets import is_1x2_market, is_over_under_market
-from parsers.onwin.kickoff import kickoff_is_current
+from parsers.onwin.kickoff import catalogue_needs_reload, kickoff_is_current
 from parsers.onwin.prematch_snapshot import snapshot_path as prematch_snapshot_path
 from parsers.onwin.remote_snapshot import max_age_seconds as live_engine_max_age
 from parsers.onwin.remote_snapshot import snapshot_path as live_snapshot_path
@@ -309,6 +309,15 @@ def format_sample(sample: dict, *, prematch: int, live: int, rng: random.Random 
         ]
     )
     lines.extend(_health_lines(sample.get("status"), sample.get("status_age"), sample.get("status_state")))
+    lines.extend(
+        _catalogue_warning(
+            len(prematch_current),
+            len(prematch_passed),
+            len(live_current),
+            len(live_passed),
+            sample.get("status") if sample.get("status_state") == "ok" else None,
+        )
+    )
     if not stream_used:
         lines.extend(
             [
@@ -683,6 +692,43 @@ def _short_observation_note(exc: DiagnosticError) -> str:
     if "could not be read" in text:
         return "unreadable"
     return "unavailable"
+
+
+def _catalogue_warning(
+    prematch_current: int,
+    prematch_passed: int,
+    live_current: int,
+    live_passed: int,
+    status,
+) -> list[str]:
+    """Say when the printed prices belong to a finished catalogue.
+
+    A price in that catalogue that the site has not moved still matches.
+    A price the site has moved does not. The receipt clock does not tell
+    those two apart.
+    """
+    lines: list[str] = []
+    dead = catalogue_needs_reload(prematch_current, prematch_passed, "prematch") or catalogue_needs_reload(
+        live_current, live_passed, "live"
+    )
+    if dead:
+        lines.extend(
+            [
+                "",
+                "This sample is a catalogue that still contains matches whose kickoff has passed.",
+                "The prices on the events that have not kicked off were taken from that same catalogue.",
+                "A price the site has not moved still matches. A price the site has moved does not.",
+            ]
+        )
+    if isinstance(status, dict) and status.get("feed_logic") != "replace-finished-catalogue":
+        lines.extend(
+            [
+                "",
+                "Collector feed logic: the running process started before a finished catalogue is replaced.",
+                "Restart onwin-vps-collector after pulling. That restart clears this file and loads the sportsbook again.",
+            ]
+        )
+    return lines
 
 
 def _health_lines(status, status_age, status_state) -> list[str]:

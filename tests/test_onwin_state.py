@@ -997,3 +997,29 @@ def test_a_clock_catalogue_does_not_roll_back_a_counter_patch():
     assert book[0].home_odds == 3.10
     assert book[0].draw_odds == 3.90
     assert state.prices_refused == 0
+
+
+def test_a_short_name_beside_the_long_name_uses_the_newer_price():
+    state = OnwinState()
+    state.accept_prematch(
+        make_payload({"e1": make_event(status="not_started", odds=(1.90, 3.40, 4.10, 1000))}),
+        "snapshot",
+    )
+    event = make_event(status="not_started", odds=(1.90, 3.40, 4.10, 1000))
+    outcomes = event["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]
+    outcomes["p1"] = {"coefficient": 2.40, "updatedAt": 5000, "changeType": "CREATE"}
+    book = state.accept_prematch(make_payload({"e1": event}), "update")
+    assert book[0].home_odds == 2.40
+
+
+def test_an_older_short_name_does_not_replace_the_long_name():
+    state = OnwinState()
+    state.accept_prematch(
+        make_payload({"e1": make_event(status="not_started", odds=(1.90, 3.40, 4.10, 5000))}),
+        "snapshot",
+    )
+    event = make_event(status="not_started", odds=(1.90, 3.40, 4.10, 5000))
+    outcomes = event["scopes"]["normal_time--0"]["markets"]["score_1x2--nil"]["outcomes"]
+    outcomes["p1"] = {"coefficient": 2.40, "updatedAt": 1000, "changeType": "CREATE"}
+    book = state.accept_prematch(make_payload({"e1": event}), "update")
+    assert book[0].home_odds == 1.90

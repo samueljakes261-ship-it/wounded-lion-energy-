@@ -146,4 +146,5 @@ class CollectionBook:
             "last_prematch_poll_ms": self.last_prematch_poll_ms,
             "recovery_attempts": self.recovery_attempts,
             "last_error": self.last_error,
+            "feed_logic": "replace-finished-catalogue",
         }
