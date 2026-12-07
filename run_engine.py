@@ -61,7 +61,8 @@ async def main():
     else:
         print("Starting persistent bookmaker workers (live + prematch)...")
         print("Live BetKanyon/Orbit continue independently of prematch.")
-        print("OnWin LIVE is frozen unless ONWIN_LIVE=1; OnWin PREMATCH still starts.")
+        print("OnWin live and prematch come from the local Chrome collector.")
+        print("ZenRows OnWin stays off unless ONWIN_LIVE=1 or ONWIN_PREMATCH_BROWSER=1.")
         print()
         start_workers()
         start_prematch_workers()

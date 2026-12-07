@@ -369,13 +369,17 @@ def test_a_failed_post_does_not_call_the_vps_down(monkeypatch, capsys):
     assert "ConnectionError" in logged
 
 
-def test_publish_defaults_to_the_local_snapshot(monkeypatch):
+def test_publish_stays_off_until_the_vps_feed_is_enabled(monkeypatch):
     monkeypatch.delenv("ONWIN_VPS_PUBLISH", raising=False)
     monkeypatch.delenv("ONWIN_VPS_CDP_URL", raising=False)
     monkeypatch.setenv("ONWIN_VPS_CDP_PORT", "9222")
     from experiments.onwin_vps import collector
 
+    assert collector.publish_enabled() is False
+    monkeypatch.setenv("ONWIN_VPS_PUBLISH", "1")
     assert collector.publish_enabled() is True
+    monkeypatch.setenv("ONWIN_VPS_PUBLISH", "0")
+    assert collector.publish_enabled() is False
     with pytest.raises(OnwinVpsGuardError):
         collector._guard()
 

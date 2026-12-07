@@ -2,7 +2,8 @@
 
 ENGINE_MODE=prematch  -> do not start live BetKanyon/Orbit/OnWin
 ENGINE_MODE=live      -> default, live BetKanyon/Orbit + all prematch
-                         (OnWin LIVE stays frozen unless ONWIN_LIVE=1)
+                         (OnWin live and prematch come from the local
+                         Chrome collector; ZenRows OnWin stays off)
 
 Never deletes live worker code. Flip the env var and restart.
 """

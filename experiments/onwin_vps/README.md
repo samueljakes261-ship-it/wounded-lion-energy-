@@ -1,7 +1,11 @@
 # Onwin VPS Chrome
 
-Onwin live and prematch run only on this VPS. The Windows PC runs the
-Kolay91 collector and does not open Onwin.
+This collector is kept so it can fetch Onwin payloads on the VPS. It is
+not the engine feed. Onwin live and prematch come from the local Chrome
+collector (`scripts/start-onwin-local.ps1`), which posts odds to the VPS.
+Writes into the engine snapshot stay off until `ONWIN_VPS_PUBLISH=1`.
+
+Do not start this Chrome or collector while the local collector is the feed.
 
 Google Chrome stays up on port 9223, with its own profile, on a private
 Xvfb screen (`:98`). That screen is not VNC and it is not Kolay90's

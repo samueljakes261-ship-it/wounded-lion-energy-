@@ -71,10 +71,14 @@ def _log(message: str) -> None:
 
 
 def publish_enabled() -> bool:
-    """Local snapshot writes are on unless ONWIN_VPS_PUBLISH is explicitly off."""
+    """Engine snapshots stay with the local collector unless publish is turned on.
+
+    The VPS collector can still attach and read payloads. It does not replace
+    the snapshot files the engine reads until ONWIN_VPS_PUBLISH=1.
+    """
     raw = os.environ.get("ONWIN_VPS_PUBLISH")
     if raw is None or not str(raw).strip():
-        return True
+        return False
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
