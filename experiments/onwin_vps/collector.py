@@ -389,41 +389,7 @@ def should_republish(*, seconds_since_network: float, hold_seconds: float) -> bo
 
 def adopt_live_book(state: OnwinState, payload) -> bool:
     """Install a snapshot. Keep the current live 1X2 if the new body has none."""
-    trial = OnwinState()
-    try:
-        trial.load_initial(payload)
-    except Exception:
-        return False
-    current = state.get_match_odds()
-    incoming = trial.get_match_odds()
-    if current and not incoming:
-        if trial.event_count:
-            state.apply_update(payload, allow_equal=False)
-        return False
-    if not state.initialized or not state._events:
-        state._events = trial._events
-        state.last_version = trial.last_version
-        state.initialized = trial.initialized
-        state.note_catalogue()
-        return bool(incoming) or state.event_count > 0
-    # A full line that finishes after a newer patch must not put the
-    # older coefficient back. An equal timestamp keeps the patch. An
-    # older catalogue must not delete events the patch already added.
-    previous_version = state.last_version
-    state.apply_update(payload, allow_equal=False)
-    incoming_version = trial.last_version
-    if (
-        incoming_version is None
-        or previous_version is None
-        or incoming_version >= previous_version
-    ):
-        present = set(trial._events)
-        for event_id in list(state._events):
-            if event_id not in present:
-                del state._events[event_id]
-        state.note_catalogue()
-    state.initialized = True
-    return bool(state.get_match_odds()) or state.event_count > 0
+    return state.adopt_catalogue(payload)
 
 
 # A listening port that still refuses a client is a wedged debugger.

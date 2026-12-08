@@ -960,6 +960,86 @@ def test_a_short_outcome_name_updates_the_catalogue_price():
     assert row.away_odds == 4.50
 
 
+def test_socket_frames_move_the_live_price_and_skip_prematch():
+    from parsers.onwin.local_collector import _apply_socket_prices
+
+    state = OnwinState()
+    state.adopt_catalogue(
+        make_payload({"e1": make_event(odds=(1.24, 12.0, 24.0, 1000))})
+    )
+    published = []
+
+    class Feed:
+        alive = True
+
+        def pump(self):
+            return None
+
+        def take(self):
+            return [
+                {
+                    "kind": "update",
+                    "lane": "prematch",
+                    "raw": make_payload(
+                        {"e1": make_event(odds=(9.0, 9.0, 9.0, 5000))}
+                    ),
+                },
+                {
+                    "kind": "update",
+                    "lane": "live",
+                    "raw": make_payload(
+                        {"e1": make_event(odds=(1.08, 17.5, 50.0, 5000))},
+                        versions=[2],
+                    ),
+                },
+            ]
+
+    _apply_socket_prices(Feed(), state, lambda: published.append(1))
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.08
+    assert row.draw_odds == 17.5
+    assert row.away_odds == 50.0
+    assert published == [1]
+
+
+def test_a_later_live_catalogue_keeps_the_socket_price():
+    """Villarreal home stayed 1.24 after the match went 2-0.
+
+    The HTTP catalogue still carried the opening coefficient and a
+    later clock. The socket had already moved the price on a counter.
+    Replacing the book put 1.24 back. Adopting the catalogue must not.
+    """
+    state = OnwinState()
+    state.adopt_catalogue(
+        make_payload({"e1": make_event(odds=(1.24, 12.0, 24.0, 1_765_000_000_000))})
+    )
+    state.apply_update(
+        make_payload({"e1": make_event(odds=(1.08, 17.5, 50.0, 1400))}, versions=[2])
+    )
+    state.adopt_catalogue(
+        make_payload(
+            {"e1": make_event(odds=(1.24, 12.0, 24.0, 1_765_000_100_000))},
+            versions=[3],
+        )
+    )
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.08
+    assert row.draw_odds == 17.5
+    assert row.away_odds == 50.0
+
+
+def test_a_newer_live_catalogue_price_still_replaces():
+    state = OnwinState()
+    state.adopt_catalogue(make_payload({"e1": make_event(odds=(1.80, 3.40, 4.50, 1000))}))
+    state.adopt_catalogue(
+        make_payload({"e1": make_event(odds=(1.55, 3.60, 5.10, 3000))}, versions=[2])
+    )
+    row = state.get_match_odds()[0]
+    assert row.home_odds == 1.55
+    assert row.draw_odds == 3.60
+    assert row.away_odds == 5.10
+
+
 def test_a_counter_patch_replaces_a_clock_catalogue_price():
     state = OnwinState()
     state.load_initial(make_payload({"e1": make_event(odds=(26.0, 7.9, 2.05, 1_765_000_000_000))}))

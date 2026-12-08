@@ -176,6 +176,50 @@ class OnwinState:
 
         return set(events.keys())
 
+    def adopt_catalogue(self, raw_json) -> bool:
+        """Install a later live catalogue without rolling a live price back.
+
+        The first catalogue replaces the book. A later one is merged by
+        each outcome's updatedAt. An equal stamp keeps the price already
+        applied from a gap or the sportsbook socket. A clock stamp and a
+        small counter are not an order, so the later catalogue does not
+        put the opening number back. An older catalogue does not delete
+        events a newer patch already added. An empty body leaves the
+        current book in place.
+        """
+        trial = OnwinState()
+        try:
+            trial.load_initial(raw_json)
+        except Exception:
+            return False
+        current = self.get_match_odds()
+        incoming = trial.get_match_odds()
+        if current and not incoming:
+            if trial.event_count:
+                self.apply_update(raw_json, allow_equal=False)
+            return False
+        if not self.initialized or not self._events:
+            self._events = trial._events
+            self.last_version = trial.last_version
+            self.initialized = trial.initialized
+            self.note_catalogue()
+            return bool(incoming) or self.event_count > 0
+        previous_version = self.last_version
+        self.apply_update(raw_json, allow_equal=False)
+        incoming_version = trial.last_version
+        if (
+            incoming_version is None
+            or previous_version is None
+            or incoming_version >= previous_version
+        ):
+            present = set(trial._events)
+            for event_id in list(self._events):
+                if event_id not in present:
+                    del self._events[event_id]
+            self.note_catalogue()
+        self.initialized = True
+        return bool(self.get_match_odds()) or self.event_count > 0
+
     def note_catalogue(self, when: datetime | None = None) -> None:
         """Record that a complete catalogue now defines this book.
 

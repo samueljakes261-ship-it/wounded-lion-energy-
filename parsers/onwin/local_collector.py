@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -439,6 +440,70 @@ def _release(playwright, pages) -> None:
             pass
 
 
+def _attach_price_socket():
+    """The page moves a live price on its websocket after the HTTP catalogue.
+
+    Playwright's page session does not see that sportsbook frame. The
+    browser socket does. Without it, a later catalogue keeps publishing
+    the opening coefficient.
+    """
+    try:
+        from experiments.onwin_vps.cdp_frames import CdpFrameFeed
+    except Exception as exc:
+        _log(f"Sportsbook socket helper did not load ({type(exc).__name__}).")
+        return None
+    try:
+        with urllib.request.urlopen(
+            _cdp_url().rstrip("/") + "/json/version",
+            timeout=2,
+        ) as response:
+            version = json.loads(response.read().decode("utf-8", "replace"))
+        ws_url = str(version.get("webSocketDebuggerUrl") or "")
+        if not ws_url:
+            _log("Chrome did not offer a socket for live price moves.")
+            return None
+        feed = CdpFrameFeed()
+        feed.connect(ws_url)
+        _log("Watching the sportsbook socket for live price moves.")
+        return feed
+    except Exception as exc:
+        _log(
+            f"Sportsbook socket not attached ({type(exc).__name__}). "
+            "HTTP catalogues still apply."
+        )
+        return None
+
+
+def _apply_socket_prices(feed, state: OnwinState, publish_live) -> None:
+    """Apply live socket frames. Prematch frames stay on the HTTP path."""
+    if feed is None or not getattr(feed, "alive", False):
+        return
+    try:
+        feed.pump()
+    except Exception as exc:
+        feed.alive = False
+        _log(f"Sportsbook socket stopped ({type(exc).__name__}).")
+        return
+    for item in feed.take():
+        if item.get("kind") != "update":
+            continue
+        if item.get("lane") not in ("", "live"):
+            continue
+        raw = item.get("raw")
+        if raw is None:
+            continue
+        try:
+            changed = state.apply_update(raw)
+        except Exception as exc:
+            _log(f"socket price skipped ({type(exc).__name__})")
+            continue
+        if not changed:
+            continue
+        if state.event_count:
+            state.initialized = True
+        publish_live()
+
+
 def main() -> int:
     from dotenv import load_dotenv
     from playwright.sync_api import sync_playwright
@@ -522,7 +587,10 @@ def main() -> int:
             if lane not in ("live", "both"):
                 return
             if kind == "snapshot":
-                state.load_initial(payload)
+                # A repeated catalogue used to replace the book and put
+                # the opening coefficient back over a price the socket
+                # or a gap had already moved.
+                state.adopt_catalogue(payload)
                 box["saw_snapshot"] = True
                 _log(
                     f"snapshot events={state.event_count} "
@@ -568,6 +636,7 @@ def main() -> int:
         _release(playwright, [])
         _release_pid()
         return 2
+    price_socket = None
     try:
         context.on("requestfinished", on_finished)
 
@@ -589,10 +658,12 @@ def main() -> int:
         _open_if_needed(prematch_page, _prematch_page_url(), "prematch", "sportsbook/prelive")
         _log("Watching live and prematch get_main_line.erisgaming. Ctrl+C stops this collector only.")
         _log("Prematch stays on the open prelive tab. It is not reloaded on a timer.")
+        price_socket = _attach_price_socket()
         last_prematch_open = time.time()
         last_tab_check = time.time()
         while True:
-            live_page.wait_for_timeout(5000)
+            _apply_socket_prices(price_socket, state, publish_live)
+            live_page.wait_for_timeout(1000)
             publish_live(force=time.time() - box["last_post"] >= 10)
             publish_prematch(force=time.time() - prematch["last_post"] >= 60)
             now = time.time()
@@ -615,6 +686,8 @@ def main() -> int:
         _log("Stopped. The Kolay91 Chrome stays open.")
         return 0
     finally:
+        if price_socket is not None:
+            price_socket.close()
         _release(playwright, created)
         _release_pid()
 
