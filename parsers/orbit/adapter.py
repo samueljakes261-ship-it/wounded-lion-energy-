@@ -1,6 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
+from debug import odds_trace
 from models.match import MatchOdds
+from models.markets import CANONICAL_OU_MARKET, TARGET_OU_LINE, parse_ou_line_from_name
 
 
 class OrbitAdapter:
@@ -38,16 +40,29 @@ class OrbitAdapter:
         return best["odds"]
 
     @staticmethod
+    def _compact_name(name):
+        return "".join(ch for ch in (name or "").casefold() if ch.isalnum())
+
+    @staticmethod
     def _find_by_team_name(runners, team_name):
-        if not team_name:
+        target = OrbitAdapter._compact_name(team_name)
+        if not target:
             return None
-
-        target = team_name.strip().lower()
-
-        for runner in runners:
-            if runner.name and runner.name.strip().lower() == target:
-                return runner
-
+        exact = [
+            runner for runner in runners
+            if OrbitAdapter._compact_name(runner.name) == target
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        contained = [
+            runner for runner in runners
+            if runner.name and (
+                (compact := OrbitAdapter._compact_name(runner.name))
+                and (compact in target or target in compact)
+            )
+        ]
+        if len(contained) == 1:
+            return contained[0]
         return None
 
     @staticmethod
@@ -96,6 +111,22 @@ class OrbitAdapter:
         return home, remaining[0], away
 
     @staticmethod
+    def _split_over_under(market):
+        """Identify Over/Under runners by name. Requires exactly two runners."""
+        if len(market.runners) != 2:
+            return None, None
+        over = under = None
+        for runner in market.runners:
+            name = (runner.name or "").strip().lower()
+            if name.startswith("over") or name in {"üst", "ust"}:
+                over = runner
+            elif name.startswith("under") or name == "alt":
+                under = runner
+        if over is None or under is None or over is under:
+            return None, None
+        return over, under
+
+    @staticmethod
     def to_match_odds(market, side="BACK"):
         """
         Build one MatchOdds for one side (BACK or LAY) of this market.
@@ -112,45 +143,102 @@ class OrbitAdapter:
         if side not in OrbitAdapter._SIDE_ATTR:
             raise ValueError(f"Unknown Orbit side: {side!r}")
 
+        status = str(getattr(market, "market_status", "") or "").strip().upper()
+        if status in {
+            "CLOSED",
+            "SETTLED",
+            "COMPLETED",
+            "COMPLETE",
+            "CANCELLED",
+            "CANCELED",
+            "ABANDONED",
+            "VOID",
+            "VOIDED",
+            "ENDED",
+            "SUSPENDED",
+        }:
+            return None
+
         home, draw, away = OrbitAdapter._split_home_draw_away(market)
+        if home is not None:
+            home_odds = OrbitAdapter._top_price(home, side)
+            draw_odds = OrbitAdapter._top_price(draw, side)
+            away_odds = OrbitAdapter._top_price(away, side)
+            if home_odds is None or draw_odds is None or away_odds is None:
+                return None
+            odds_trace.record(
+                "PARSED",
+                "Orbit",
+                market.home_team,
+                market.away_team,
+                market.market_name,
+                side,
+                home_odds,
+                draw_odds,
+                away_odds,
+            )
+            return MatchOdds(
+                bookmaker="Orbit",
+                competition=market.competition,
+                sport=market.sport,
+                market=market.market_name,
+                home_team=market.home_team,
+                away_team=market.away_team,
+                home_odds=home_odds,
+                draw_odds=draw_odds,
+                away_odds=away_odds,
+                start_time=datetime.fromtimestamp(
+                    market.start_time / 1000,
+                    tz=timezone.utc,
+                ),
+                collected_at=datetime.now(timezone.utc),
+                side=side,
+                event_status=status or None,
+                in_play=bool(getattr(market, "in_play", False)),
+                event_id=str(getattr(market, "event_id", "") or "") or None,
+            )
 
-        if home is None:
+        over, under = OrbitAdapter._split_over_under(market)
+        if over is None:
             return None
-
-        home_odds = OrbitAdapter._top_price(home, side)
-        draw_odds = OrbitAdapter._top_price(draw, side)
-        away_odds = OrbitAdapter._top_price(away, side)
-
-        if home_odds is None or draw_odds is None or away_odds is None:
+        line = parse_ou_line_from_name(market.market_name)
+        if line != TARGET_OU_LINE:
             return None
-
+        over_odds = OrbitAdapter._top_price(over, side)
+        under_odds = OrbitAdapter._top_price(under, side)
+        if over_odds is None or under_odds is None:
+            return None
+        odds_trace.record(
+            "PARSED",
+            "Orbit",
+            market.home_team,
+            market.away_team,
+            CANONICAL_OU_MARKET,
+            side,
+            over_odds,
+            0.0,
+            under_odds,
+        )
         return MatchOdds(
-
             bookmaker="Orbit",
-
             competition=market.competition,
-
             sport=market.sport,
-
-            market=market.market_name,
-
+            market=CANONICAL_OU_MARKET,
             home_team=market.home_team,
-
             away_team=market.away_team,
-
-            home_odds=home_odds,
-
-            draw_odds=draw_odds,
-
-            away_odds=away_odds,
-
+            home_odds=over_odds,
+            draw_odds=0.0,
+            away_odds=under_odds,
             start_time=datetime.fromtimestamp(
-                market.start_time / 1000
+                market.start_time / 1000,
+                tz=timezone.utc,
             ),
-
-            collected_at=datetime.now(),
-
+            collected_at=datetime.now(timezone.utc),
             side=side,
+            line=line,
+            event_status=status or None,
+            in_play=bool(getattr(market, "in_play", False)),
+            event_id=str(getattr(market, "event_id", "") or "") or None,
         )
 
     @staticmethod
