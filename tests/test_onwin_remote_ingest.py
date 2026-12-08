@@ -302,3 +302,91 @@ def test_dashboard_reads_the_vps_collector_instead_of_a_dead_worker(tmp_path, mo
     assert status["collectors"]["onwin"]["collectorStatus"] == "DEGRADED"
     assert status["collectors"]["onwin_prematch"]["collectorStatus"] == "DEGRADED"
     assert status["collectors"]["onwin_prematch"]["workerAlive"] is True
+
+
+def test_a_bad_line_does_not_reject_the_batch(snapshot_file):
+    good = match_to_payload(_match())
+    totals = match_to_payload(_match())
+    totals["market"] = "over_under"
+    totals["line"] = "2,5"
+    totals["home_odds"] = 1.85
+    totals["away_odds"] = 1.95
+    broken = match_to_payload(_match())
+    broken["home_odds"] = "not-a-price"
+    result = accept_remote_snapshot(
+        {"matches": [broken, totals, good]},
+        "Bearer local-test-token",
+        NOW,
+    )
+    assert result["accepted"] is True
+    assert result["count"] == 2
+    stored = json.loads(snapshot_path().read_text(encoding="utf-8"))["matches"]
+    assert stored[0]["line"] == 2.5
+    assert stored[1]["market"] == "1X2"
+
+
+def test_gzip_catalogue_over_one_megabyte_decodes():
+    import gzip
+
+    from parsers.onwin.ingest_body import decode_ingest_body
+
+    row = match_to_payload(_match())
+    body = {"matches": [dict(row, home_team=f"Home {index}", competition="L" * 200) for index in range(2500)]}
+    raw = json.dumps(body).encode("utf-8")
+    assert len(raw) > 1_000_000
+    packed = gzip.compress(raw)
+    assert len(packed) < 100_000
+    decoded = decode_ingest_body(packed, "gzip")
+    assert len(decoded["matches"]) == 2500
+    assert decoded["matches"][0]["home_team"] == "Home 0"
+
+
+def test_live_endpoint_stores_a_gzip_body(snapshot_file):
+    import gzip
+
+    from fastapi.testclient import TestClient
+
+    from api import app
+
+    raw = json.dumps({"matches": [match_to_payload(_match())]}).encode("utf-8")
+    response = TestClient(app).post(
+        "/onwin/live",
+        content=gzip.compress(raw),
+        headers={
+            "Authorization": "Bearer local-test-token",
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["accepted"] is True
+    assert response.json()["count"] == 1
+
+
+def test_plain_post_is_used_when_the_server_cannot_read_gzip(monkeypatch):
+    import sys
+
+    calls = []
+
+    class Response:
+        def __init__(self, status, text):
+            self.status_code = status
+            self.text = text
+
+        def json(self):
+            return json.loads(self.text)
+
+    class FakeRequests:
+        def post(self, url, data=None, headers=None, timeout=None, json=None):
+            del url, timeout, json
+            calls.append(headers.get("Content-Encoding"))
+            if headers.get("Content-Encoding") == "gzip":
+                return Response(400, '{"detail":"There was an error parsing the body"}')
+            return Response(200, '{"accepted": true, "count": 1, "collected_at": "now"}')
+
+    monkeypatch.setitem(sys.modules, "requests", FakeRequests())
+    from parsers.onwin.local_collector import _post_ingest
+
+    response = _post_ingest("https://example.test/onwin/live", {"matches": []}, {})
+    assert response.status_code == 200
+    assert calls == ["gzip", None]

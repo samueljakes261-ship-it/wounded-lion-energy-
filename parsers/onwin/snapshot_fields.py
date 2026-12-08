@@ -88,6 +88,23 @@ def read_extras(row: dict) -> dict:
     return found
 
 
+def optional_line(value):
+    """A totals line. A comma decimal is the same number. Anything else is absent."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(" ", "").replace(",", ".")
+        if not value:
+            return None
+    try:
+        line = float(value)
+    except (TypeError, ValueError):
+        return None
+    if line != line or line in (float("inf"), float("-inf")):
+        return None
+    return line
+
+
 def catalogue_meta(body: dict) -> dict:
     """File-level catalogue identity. Unknown keys are left out."""
     if not isinstance(body, dict):

@@ -15,7 +15,12 @@ from pathlib import Path
 from dataclasses import replace
 
 from models.match import MatchOdds
-from parsers.onwin.snapshot_fields import catalogue_meta, payload_extras, read_extras
+from parsers.onwin.snapshot_fields import (
+    catalogue_meta,
+    optional_line,
+    payload_extras,
+    read_extras,
+)
 from prematch.pipeline import PREMATCH_MAX_ODDS_AGE_SECONDS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,9 +99,7 @@ def match_from_payload(row: dict, now: datetime) -> MatchOdds:
         away = float(row["away_odds"])
     except (KeyError, TypeError, ValueError) as exc:
         raise IngestRejected(400, "match odds are missing") from exc
-    line = row.get("line")
-    if line is not None:
-        line = float(line)
+    line = optional_line(row.get("line"))
     return MatchOdds(
         bookmaker=BOOKMAKER,
         competition=str(row.get("competition") or ""),
@@ -164,7 +167,16 @@ def _store_body(body: dict, current_time: datetime, *, force: bool = False, meta
         raise IngestRejected(400, "matches must be a list")
     if len(rows) > 20000:
         raise IngestRejected(413, "too many matches")
-    parsed = [match_from_payload(row, current_time) for row in rows]
+    parsed = []
+    for row in rows:
+        try:
+            parsed.append(match_from_payload(row, current_time))
+        except IngestRejected:
+            continue
+        except Exception:
+            continue
+    if not parsed:
+        raise IngestRejected(400, "no usable matches")
     received = [replace(match, collected_at=current_time) for match in parsed]
     previous = _read()
     previous_collected = _parse_time((previous or {}).get("collected_at"))
@@ -182,7 +194,12 @@ def _store_body(body: dict, current_time: datetime, *, force: bool = False, meta
         "matches": [match_to_payload(match) for match in received],
     }
     stored.update(catalogue_meta(meta or {}))
-    _write(stored)
+    try:
+        _write(stored)
+    except OSError as exc:
+        raise IngestRejected(
+            500, f"could not store snapshot ({exc.strerror or type(exc).__name__})"
+        ) from exc
     return {"accepted": True, "count": len(received), "collected_at": stored["collected_at"]}
 
 

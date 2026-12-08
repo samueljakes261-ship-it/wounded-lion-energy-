@@ -7,6 +7,7 @@ and does not close Chrome.
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import sys
@@ -346,6 +347,40 @@ def probe_vps(ingest_url: str) -> bool | None:
     return False
 
 
+def _post_ingest(url: str, body: dict, headers: dict):
+    """POST gzip JSON. A server that cannot read gzip gets the plain body."""
+    import requests
+
+    raw = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    response = requests.post(
+        url,
+        data=gzip.compress(raw),
+        headers={
+            **headers,
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+        timeout=20,
+    )
+    if response.status_code not in (400, 415, 422):
+        return response
+    text = (response.text or "").lower()
+    if not any(word in text for word in ("parsing", "gzip", "encoding", "not json")):
+        return response
+    return requests.post(url, data=raw, headers={**headers, "Content-Type": "application/json"}, timeout=20)
+
+
+def _response_detail(response) -> str:
+    detail = ""
+    try:
+        detail = str(response.json().get("detail") or "")
+    except ValueError:
+        detail = ""
+    if detail:
+        return detail
+    return " ".join((response.text or "").split())[:180]
+
+
 def transmit(matches, url: str, label: str, to_payload, *, vps_up: bool | None = None) -> bool:
     import requests
 
@@ -358,7 +393,7 @@ def transmit(matches, url: str, label: str, to_payload, *, vps_up: bool | None =
     delay = 1.0
     for attempt in range(1, 4):
         try:
-            response = requests.post(url, json=body, headers=headers, timeout=20)
+            response = _post_ingest(url, body, headers)
         except requests.RequestException as exc:
             if vps_up:
                 _log(
@@ -384,11 +419,7 @@ def transmit(matches, url: str, label: str, to_payload, *, vps_up: bool | None =
                     return True
                 _log(f"VPS kept the previous {label} snapshot ({payload.get('reason')})")
                 return False
-            detail = ""
-            try:
-                detail = str(response.json().get("detail") or "")
-            except ValueError:
-                detail = ""
+            detail = _response_detail(response)
             suffix = f" {detail}" if detail else ""
             _log(f"VPS returned HTTP {response.status_code}{suffix}; retry {attempt}/3")
         time.sleep(delay)

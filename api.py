@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from collector import (
@@ -77,14 +77,29 @@ def ingest_kolay90_prematch(body: dict, authorization: str = Header(default=""))
         raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
 
 
+async def _onwin_body(request: Request) -> dict:
+    from parsers.onwin.ingest_body import IngestBodyError, decode_ingest_body
+
+    try:
+        return decode_ingest_body(
+            await request.body(),
+            request.headers.get("content-encoding", ""),
+        )
+    except IngestBodyError as exc:
+        raise HTTPException(status_code=400, detail=exc.reason) from exc
+
+
 @app.post("/onwin/live")
-def ingest_onwin_live(body: dict, authorization: str = Header(default="")):
+async def ingest_onwin_live(request: Request, authorization: str = Header(default="")):
     """Accept OnWin live odds from the operator's Windows Chrome.
 
     The body is MatchOdds fields. The ZenRows OnWin worker is not started.
+    A gzip body is accepted because the proxy rejects a plain catalogue
+    larger than 1 MB.
     """
     from parsers.onwin.remote_snapshot import IngestRejected, accept_remote_snapshot
 
+    body = await _onwin_body(request)
     try:
         return accept_remote_snapshot(body, authorization)
     except IngestRejected as exc:
@@ -92,10 +107,11 @@ def ingest_onwin_live(body: dict, authorization: str = Header(default="")):
 
 
 @app.post("/onwin/prematch")
-def ingest_onwin_prematch(body: dict, authorization: str = Header(default="")):
+async def ingest_onwin_prematch(request: Request, authorization: str = Header(default="")):
     """Accept OnWin prematch odds from the same Windows Chrome as live."""
     from parsers.onwin.prematch_snapshot import IngestRejected, accept_remote_snapshot
 
+    body = await _onwin_body(request)
     try:
         return accept_remote_snapshot(body, authorization)
     except IngestRejected as exc:

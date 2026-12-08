@@ -381,7 +381,7 @@ def test_a_failed_post_does_not_call_the_vps_down(monkeypatch, capsys):
     from parsers.onwin.local_collector import transmit
     from parsers.onwin.remote_snapshot import match_to_payload
 
-    def post(url, json, headers, timeout):
+    def post(url, json=None, headers=None, timeout=None, data=None):
         raise requests.ConnectionError("timed out")
 
     monkeypatch.setenv("ONWIN_INGEST_TOKEN", "local-test-token")
