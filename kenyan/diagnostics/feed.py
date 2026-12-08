@@ -69,6 +69,7 @@ def _summary(name: str, matches, diagnostics: Diagnostics | None, note: str = ""
         "note": note,
         "status": diagnostics.endpoint_status if diagnostics else "ok",
         "http": diagnostics.http_status_code if diagnostics else None,
+        "host": getattr(diagnostics, "request_host", None),
         "error": diagnostics.parser_error if diagnostics else None,
         "events": len({(m.home_team, m.away_team) for m in matches}),
         "priced": len(with_prices),
@@ -87,7 +88,7 @@ def _print_report(rows: list[dict]) -> None:
     print()
     for row in rows:
         print(
-            f"{row['name']}: status={row['status']} http={row['http']} "
+            f"{row['name']}: host={row.get('host')} status={row['status']} http={row['http']} "
             f"events={row['events']} priced={row['priced']} "
             f"live={row['live']} prematch={row['prematch']} "
             f"stale={row['stale']} markets={dict(row['markets'])}"

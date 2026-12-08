@@ -6,6 +6,7 @@ kenyan/parsers/bet22_parser.py for why that endpoint is navigation
 data only and unnecessary for this module's purposes.
 """
 import time
+from urllib.parse import urlsplit
 
 from kenyan.config import (
     BET22,
@@ -26,23 +27,23 @@ from kenyan.workers.poll_combine import map_polls
 from kenyan.workers.vzip_pages import fetch_vzip_all, fetch_vzip_by_champs
 
 LIVE_URL = (
-    "https://22bet.co.ke/service-api/LiveFeed/Get1x2_VZip"
+    "https://22bet.com/service-api/LiveFeed/Get1x2_VZip"
     "?sports=1&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true"
 )
 PREMATCH_URL = (
-    "https://22bet.co.ke/service-api/LineFeed/Get1x2_VZip"
+    "https://22bet.com/service-api/LineFeed/Get1x2_VZip"
     "?sports=1&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216"
 )
 
 LIVE_EXTRA_URLS = (
-    "https://22bet.co.ke/service-api/LiveFeed/Get1x2_VZip?sports=4&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
-    "https://22bet.co.ke/service-api/LiveFeed/Get1x2_VZip?sports=3&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
-    "https://22bet.co.ke/service-api/LiveFeed/Get1x2_VZip?sports=6&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
+    "https://22bet.com/service-api/LiveFeed/Get1x2_VZip?sports=4&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
+    "https://22bet.com/service-api/LiveFeed/Get1x2_VZip?sports=3&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
+    "https://22bet.com/service-api/LiveFeed/Get1x2_VZip?sports=6&count=400&lng=en_GB&gr=216&mode=4&country=87&partner=151&getEmpty=true",
 )
 PREMATCH_EXTRA_URLS = (
-    "https://22bet.co.ke/service-api/LineFeed/Get1x2_VZip?sports=4&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
-    "https://22bet.co.ke/service-api/LineFeed/Get1x2_VZip?sports=3&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
-    "https://22bet.co.ke/service-api/LineFeed/Get1x2_VZip?sports=6&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
+    "https://22bet.com/service-api/LineFeed/Get1x2_VZip?sports=4&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
+    "https://22bet.com/service-api/LineFeed/Get1x2_VZip?sports=3&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
+    "https://22bet.com/service-api/LineFeed/Get1x2_VZip?sports=6&count=400&lng=en_GB&tz=3&mode=4&country=87&partner=151&getEmpty=true&gr=216",
 )
 
 
@@ -120,8 +121,10 @@ def _poll_one(url: str, status: str):
 
 
 def _poll(urls, status: str):
-    active = urls_on_origin(urls, choose_origin(BET22_ORIGINS))
-    return map_polls(_poll_one, active, status)
+    origin = choose_origin(BET22_ORIGINS)
+    matches, diagnostics = map_polls(_poll_one, urls_on_origin(urls, origin), status)
+    diagnostics.request_host = urlsplit(origin).hostname
+    return matches, diagnostics
 
 
 def build_live_worker() -> BaseKenyanWorker:

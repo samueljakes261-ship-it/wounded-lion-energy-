@@ -1,8 +1,9 @@
-"""Pick a Kenyan bookmaker host that still answers.
+"""Kenyan 1xBet and 22Bet hosts.
 
-1xbet.co.ke and 22bet.co.ke were put on registry hold and no longer
-resolve. The same service-api paths still return odds on a fallback
-host. The original host is used again as soon as it resolves.
+The bookmaker domains moved from 1xbet.co.ke and 22bet.co.ke to
+1xbet.com and 22bet.com. Paths and queries stay the same. 1xBet keeps
+one extra host for the case where 1xbet.com answers with a challenge
+page instead of the odds JSON.
 """
 
 from __future__ import annotations
@@ -11,12 +12,10 @@ import socket
 from urllib.parse import urlsplit, urlunsplit
 
 ONEXBET_ORIGINS = (
-    "https://1xbet.co.ke",
+    "https://1xbet.com",
     "https://1xbet.mobi",
-    "https://1xbet.ci",
 )
 BET22_ORIGINS = (
-    "https://22bet.co.ke",
     "https://22bet.com",
 )
 
