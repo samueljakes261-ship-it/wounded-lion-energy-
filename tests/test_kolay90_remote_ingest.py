@@ -213,6 +213,20 @@ def test_chrome_debug_address_stays_on_localhost():
     assert not any("0.0.0.0" in part for part in argv)
 
 
+def test_a_dead_windows_pid_does_not_block_startup(tmp_path, monkeypatch):
+    from parsers.kolay90_prematch import local_collector
+
+    def gone(pid, signal):
+        raise SystemError("os.kill failed") from PermissionError(34, "wrong diskette")
+
+    monkeypatch.setattr(local_collector.os, "kill", gone)
+    monkeypatch.setattr(local_collector, "ROOT", tmp_path)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime" / local_collector.PID_NAME).write_text("4242", encoding="utf-8")
+    assert local_collector._process_alive(4242) is False
+    assert local_collector.already_running() is False
+
+
 def test_transmit_retries_and_does_not_treat_a_failure_as_success(monkeypatch):
     from parsers.kolay90_prematch import local_collector
 

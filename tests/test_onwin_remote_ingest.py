@@ -169,3 +169,17 @@ def test_prematch_ingest_uses_the_same_token_and_stays_out_of_live(snapshot_file
     with pytest.raises(Exception) as rejected:
         accept_prematch({"matches": [match_to_payload(_match())]}, "Bearer local-test-token", NOW)
     assert rejected.value.status_code == 400
+
+
+def test_a_dead_windows_pid_does_not_block_startup(tmp_path, monkeypatch):
+    from parsers.onwin import local_collector
+
+    def gone(pid, signal):
+        raise SystemError("os.kill failed") from PermissionError(34, "wrong diskette")
+
+    monkeypatch.setattr(local_collector.os, "kill", gone)
+    monkeypatch.setattr(local_collector, "ROOT", tmp_path)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime" / local_collector.PID_NAME).write_text("4242", encoding="utf-8")
+    assert local_collector._process_alive(4242) is False
+    assert local_collector.already_running() is False
