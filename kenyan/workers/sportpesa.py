@@ -62,6 +62,10 @@ PREMATCH_REQUEST_PACE_SECONDS = 0.05
 PREMATCH_MAX_PAGES_PER_CYCLE = KENYAN_PREMATCH_RUNAWAY_PAGES
 LIVE_DISCOVERY_LIMIT = KENYAN_SPORTPESA_LIVE_DISCOVERY_LIMIT
 LIVE_DISCOVERY_MAX_PAGES = KENYAN_SPORTPESA_LIVE_MAX_PAGES
+# The live markets route rejects more than 50 event ids in one request
+# ("invalid number of events requested"). 50 is the largest batch that
+# still returns odds.
+LIVE_MARKETS_BATCH = 50
 
 # LIVE headers. Prematch adds the XHR headers verified on the site.
 SPORTPESA_HEADERS = {
@@ -158,6 +162,38 @@ def _blocked_diagnostics(fetch_result) -> Diagnostics:
     )
 
 
+def _fetch_live_markets(event_ids):
+    """Request live markets in batches the gateway will accept."""
+    combined = []
+    last = None
+    total_elapsed = 0.0
+    total_size = 0
+    pages = 0
+    failed = None
+    for start in range(0, len(event_ids), LIVE_MARKETS_BATCH):
+        batch = event_ids[start : start + LIVE_MARKETS_BATCH]
+        result = _fetch(build_live_markets_url(batch))
+        last = result
+        pages += 1
+        total_elapsed += result.elapsed_seconds
+        total_size += result.response_size_bytes
+        if not result.ok:
+            failed = result
+            break
+        rows = result.json_body.get("markets") if isinstance(result.json_body, dict) else None
+        if isinstance(rows, list):
+            combined.extend(row for row in rows if isinstance(row, dict))
+    if last is not None:
+        last.elapsed_seconds = total_elapsed
+        last.response_size_bytes = total_size
+        last.pages_fetched = pages
+        if combined:
+            last.json_body = {"markets": combined}
+            if failed is None:
+                last.ok = True
+    return {"markets": combined}, last, failed is not None
+
+
 def _poll_live():
     discovered_events = []
     seen_ids = set()
@@ -217,12 +253,15 @@ def _poll_live():
         )
 
     event_ids = [event["event_id"] for event in discovered_events]
-    markets_result = _fetch(build_live_markets_url(event_ids))
-    pages_fetched += 1
-    total_elapsed += markets_result.elapsed_seconds
-    total_size += markets_result.response_size_bytes
+    markets_payload, markets_result, markets_incomplete = _fetch_live_markets(event_ids)
+    if markets_result is not None:
+        pages_fetched += markets_result.pages_fetched or 1
+        total_elapsed += markets_result.elapsed_seconds
+        total_size += markets_result.response_size_bytes
+    if markets_incomplete:
+        snapshot_complete = False
 
-    if not markets_result.ok:
+    if markets_result is None or (not markets_result.ok and not markets_payload["markets"]):
         blocked = _blocked_diagnostics(markets_result)
         blocked.pages_fetched = pages_fetched
         blocked.page_cap_hit = page_cap_hit
@@ -230,7 +269,7 @@ def _poll_live():
         return [], blocked
 
     try:
-        matches = parse_live_markets(markets_result.json_body, discovered_events)
+        matches = parse_live_markets(markets_payload, discovered_events)
         parser_error = None
     except Exception as exc:  # noqa: BLE001
         matches = []
@@ -243,7 +282,7 @@ def _poll_live():
         response_size_bytes=total_size,
         events_discovered=len(discovered_events),
         football_events=len(discovered_events),
-        one_x_two_events=len((markets_result.json_body or {}).get("markets") or []),
+        one_x_two_events=len(markets_payload.get("markets") or []),
         valid_normalized_events=len(matches),
         parser_error=parser_error,
         elapsed_seconds=total_elapsed,

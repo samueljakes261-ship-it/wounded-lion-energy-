@@ -37,6 +37,39 @@ def test_sportpesa_live_poll_parses_fixture_payloads(monkeypatch, fixture_loader
     assert chelsea.away_odds == 100.00
 
 
+def test_sportpesa_live_markets_are_requested_in_accepted_batches(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    market_urls = []
+
+    def fake_fetch(url, headers=None):
+        if "/live/sports/" in url:
+            events = [
+                {
+                    "id": index,
+                    "sport": {"id": 1},
+                    "competitors": [
+                        {"id": index, "name": f"Home {index}"},
+                        {"id": index + 1000, "name": f"Away {index}"},
+                    ],
+                    "tournament": {"name": "League", "id": 1},
+                }
+                for index in range(1, 52)
+            ]
+            return _ok(url, {"events": events})
+        market_urls.append(url)
+        event_ids = parse_qs(urlsplit(url).query)["eventId"][0].split(",")
+        assert len(event_ids) <= 50
+        return _ok(url, {"markets": []})
+
+    monkeypatch.setattr(sportpesa, "fetch_json", fake_fetch)
+    matches, diagnostics = sportpesa._poll_live()
+    assert matches == []
+    assert diagnostics.endpoint_status == "ok"
+    assert len(market_urls) == 2
+    assert diagnostics.events_discovered == 51
+
+
 def test_sportpesa_challenge_page_is_a_failed_acquisition(monkeypatch):
     def fake_fetch(url, headers=None):
         return FetchResult(

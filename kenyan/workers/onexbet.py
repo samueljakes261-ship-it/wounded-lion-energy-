@@ -20,6 +20,7 @@ from kenyan.parsers._common_1x2 import (
     is_complete_1x2,
 )
 from kenyan.parsers.onexbet_parser import iter_events, parse_all_markets
+from kenyan.hosts import ONEXBET_ORIGINS, choose_origin, urls_on_origin
 from kenyan.workers.base import BaseKenyanWorker, Diagnostics, apply_catalogue_status
 from kenyan.workers.poll_combine import map_polls
 from kenyan.workers.vzip_pages import fetch_vzip_all, fetch_vzip_by_champs
@@ -143,7 +144,14 @@ def _poll_one(url: str, status: str):
 
 
 def _poll(urls, status: str):
-    return map_polls(_poll_one, urls, status)
+    # games1x2 is the Kenya site's live feed. The fallback host rejects
+    # that query and still serves Get1x2_VZip.
+    active = urls_on_origin(
+        urls,
+        choose_origin(ONEXBET_ORIGINS),
+        drop_when_moved=("games1x2",),
+    )
+    return map_polls(_poll_one, active, status)
 
 
 def build_live_worker() -> BaseKenyanWorker:

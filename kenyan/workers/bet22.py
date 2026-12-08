@@ -20,6 +20,7 @@ from kenyan.config import (
 from kenyan.http_utils import copy_cache_headers, copy_walk_fields
 from kenyan.parsers._common_1x2 import extract_1x2_from_flat_events, is_complete_1x2
 from kenyan.parsers.bet22_parser import parse_all_markets
+from kenyan.hosts import BET22_ORIGINS, choose_origin, urls_on_origin
 from kenyan.workers.base import BaseKenyanWorker, Diagnostics, apply_catalogue_status
 from kenyan.workers.poll_combine import map_polls
 from kenyan.workers.vzip_pages import fetch_vzip_all, fetch_vzip_by_champs
@@ -119,7 +120,8 @@ def _poll_one(url: str, status: str):
 
 
 def _poll(urls, status: str):
-    return map_polls(_poll_one, urls, status)
+    active = urls_on_origin(urls, choose_origin(BET22_ORIGINS))
+    return map_polls(_poll_one, active, status)
 
 
 def build_live_worker() -> BaseKenyanWorker:
