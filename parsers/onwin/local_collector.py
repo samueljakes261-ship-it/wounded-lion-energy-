@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -365,6 +367,110 @@ def _open_tabs(browser):
     return context, live_page, prematch_page, created
 
 
+class ConcurrentFeeds:
+    """Run live and prematch parsing and VPS posts on separate threads.
+
+    The Playwright thread only reads the response body and queues it.
+    A prematch parse or post therefore cannot hold the browser thread,
+    and a live post cannot hold the prematch thread. Chrome commands
+    stay on the Playwright thread.
+    """
+
+    def __init__(self, on_live, on_live_idle, on_prematch, on_prematch_idle):
+        self._live = queue.Queue()
+        self._prematch = queue.Queue()
+        self._unscoped = queue.Queue()
+        self._stop = threading.Event()
+        self._threads = (
+            threading.Thread(
+                target=self._run_lane,
+                args=(self._live, on_live, on_live_idle),
+                name="onwin-live",
+                daemon=True,
+            ),
+            threading.Thread(
+                target=self._run_lane,
+                args=(self._prematch, on_prematch, on_prematch_idle),
+                name="onwin-prematch",
+                daemon=True,
+            ),
+            threading.Thread(target=self._run_unscoped, name="onwin-unscoped", daemon=True),
+        )
+        for thread in self._threads:
+            thread.start()
+
+    def submit(self, lane: str, kind: str, body: bytes) -> None:
+        if self._stop.is_set():
+            return
+        if lane == "live":
+            self._live.put(("raw", kind, body))
+        elif lane == "prematch":
+            self._prematch.put(("raw", kind, body))
+        else:
+            self._unscoped.put((kind, body))
+
+    def close(self) -> None:
+        self._stop.set()
+        self._live.put(None)
+        self._prematch.put(None)
+        self._unscoped.put(None)
+        for thread in self._threads:
+            thread.join(timeout=5)
+
+    def _run_lane(self, work: queue.Queue, on_item, on_idle) -> None:
+        while not self._stop.is_set():
+            try:
+                item = work.get(timeout=0.5)
+            except queue.Empty:
+                self._guard(on_idle)
+                continue
+            if item is None or self._stop.is_set():
+                return
+            self._guard(lambda item=item: on_item(item))
+            if self._stop.is_set():
+                return
+            self._guard(on_idle)
+
+    def _run_unscoped(self) -> None:
+        while not self._stop.is_set():
+            try:
+                item = self._unscoped.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None or self._stop.is_set():
+                return
+            self._guard(lambda item=item: self._route(item))
+
+    def _route(self, item) -> None:
+        kind, body = item
+        payload = unwrap_sports(json.loads(body))
+        if payload is None:
+            return
+        if kind == "snapshot":
+            lane = snapshot_lane(payload) or ""
+        else:
+            lane = "live"
+        if lane == "prematch" and kind == "snapshot":
+            self._prematch.put(("payload", kind, payload))
+        elif lane == "live":
+            self._live.put(("payload", kind, payload))
+
+    @staticmethod
+    def _guard(fn) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            _log(f"response skipped ({type(exc).__name__})")
+
+
+def decode_feed_item(item):
+    """Return (kind, payload) for one queued response."""
+    form, kind, data = item
+    if form == "raw":
+        data = unwrap_sports(json.loads(data))
+    return kind, data
+
+
 def _release(playwright, pages) -> None:
     for page in pages or []:
         try:
@@ -396,6 +502,7 @@ def main() -> int:
     created = []
     live_page = None
     prematch_page = None
+    feeds = None
 
     def publish_live(force: bool = False) -> None:
         if not state.initialized:
@@ -425,6 +532,42 @@ def main() -> int:
         ):
             prematch["last_post"] = now
 
+    def accept_live(item) -> None:
+        kind, payload = decode_feed_item(item)
+        if payload is None:
+            return
+        if kind == "snapshot":
+            state.load_initial(payload)
+            box["saw_snapshot"] = True
+            _log(
+                f"snapshot events={state.event_count} "
+                f"odds={len(state.get_match_odds())}"
+            )
+        elif not box["saw_snapshot"]:
+            state.apply_update(payload)
+            if state.event_count:
+                state.initialized = True
+                box["saw_snapshot"] = True
+                _log(
+                    f"seeded from update events={state.event_count} "
+                    f"odds={len(state.get_match_odds())}"
+                )
+        else:
+            changed = state.apply_update(payload)
+            if changed:
+                _log(f"update changed_1x2={len(changed)} events={state.event_count}")
+        publish_live()
+
+    def accept_prematch(item) -> None:
+        kind, payload = decode_feed_item(item)
+        if payload is None or kind != "snapshot":
+            return
+        matches = parse_prematch(payload)
+        if matches:
+            prematch["matches"] = matches
+            _log(f"prematch odds={len(matches)}")
+            publish_prematch()
+
     def on_finished(request):
         try:
             if "kolay" in (request.url or "").lower():
@@ -438,44 +581,13 @@ def main() -> int:
             response = request.response()
             if response is None or response.status >= 400:
                 return
-            payload = unwrap_sports(json.loads(response.body()))
-            if payload is None:
-                return
-            lane = "live"
+            body = response.body()
             if owner is prematch_page:
-                lane = "prematch"
-            elif owner is None and kind == "snapshot":
-                lane = snapshot_lane(payload) or ""
-            if lane == "prematch" and kind == "snapshot":
-                matches = parse_prematch(payload)
-                if matches:
-                    prematch["matches"] = matches
-                    _log(f"prematch odds={len(matches)}")
-                    publish_prematch()
-                return
-            if lane != "live":
-                return
-            if kind == "snapshot":
-                state.load_initial(payload)
-                box["saw_snapshot"] = True
-                _log(
-                    f"snapshot events={state.event_count} "
-                    f"odds={len(state.get_match_odds())}"
-                )
-            elif not box["saw_snapshot"]:
-                state.apply_update(payload)
-                if state.event_count:
-                    state.initialized = True
-                    box["saw_snapshot"] = True
-                    _log(
-                        f"seeded from update events={state.event_count} "
-                        f"odds={len(state.get_match_odds())}"
-                    )
+                feeds.submit("prematch", kind, body)
+            elif owner is live_page:
+                feeds.submit("live", kind, body)
             else:
-                changed = state.apply_update(payload)
-                if changed:
-                    _log(f"update changed_1x2={len(changed)} events={state.event_count}")
-            publish_live()
+                feeds.submit("", kind, body)
         except Exception as exc:
             _log(f"response skipped ({type(exc).__name__})")
 
@@ -493,12 +605,20 @@ def main() -> int:
         if not browser.contexts:
             raise RuntimeError("attached Chrome has no window")
         context, live_page, prematch_page, created = _open_tabs(browser)
+        feeds = ConcurrentFeeds(
+            accept_live,
+            lambda: publish_live(force=time.time() - box["last_post"] >= 10),
+            accept_prematch,
+            lambda: publish_prematch(force=time.time() - prematch["last_post"] >= 60),
+        )
     except Exception as exc:
         _log(
             "Could not attach to the Kolay91 Chrome. "
             "Leave that collector running, then start this again."
         )
         _log(type(exc).__name__)
+        if feeds is not None:
+            feeds.close()
         _release(playwright, [])
         _release_pid()
         return 2
@@ -527,8 +647,6 @@ def main() -> int:
         last_tab_check = time.time()
         while True:
             live_page.wait_for_timeout(5000)
-            publish_live(force=time.time() - box["last_post"] >= 10)
-            publish_prematch(force=time.time() - prematch["last_post"] >= 60)
             now = time.time()
             if now - last_tab_check < 30:
                 continue
@@ -549,6 +667,8 @@ def main() -> int:
         _log("Stopped. The Kolay91 Chrome stays open.")
         return 0
     finally:
+        if feeds is not None:
+            feeds.close()
         _release(playwright, created)
         _release_pid()
 
