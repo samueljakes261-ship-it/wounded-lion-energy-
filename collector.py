@@ -824,13 +824,13 @@ def stop_betfair_worker():
 
 
 def onwin_live_enabled() -> bool:
-    """ZenRows OnWin live stays off. The VPS Chrome collector writes live odds."""
+    """ZenRows OnWin live stays off. The local Chrome collector posts live odds."""
     value = os.getenv("ONWIN_LIVE", "").strip().lower()
     return value in {"1", "true", "yes", "on"}
 
 
 def onwin_prematch_browser_enabled() -> bool:
-    """ZenRows OnWin prematch stays off. The VPS Chrome collector writes prematch odds."""
+    """ZenRows OnWin prematch stays off. The local Chrome collector posts prematch odds."""
     value = os.getenv("ONWIN_PREMATCH_BROWSER", "").strip().lower()
     return value in {"1", "true", "yes", "on"}
 
@@ -848,7 +848,7 @@ def start_prematch_workers():
         print(
             "[ONWIN] PREMATCH browser frozen "
             "(set ONWIN_PREMATCH_BROWSER=1 to re-enable ZenRows). "
-            "The VPS Chrome collector supplies OnWin prematch odds."
+            "The local Chrome collector supplies OnWin prematch odds."
         )
     for name, starter in starters:
         try:
@@ -885,7 +885,7 @@ def start_workers():
     else:
         print(
             "[ONWIN] LIVE browser frozen (set ONWIN_LIVE=1 to re-enable ZenRows). "
-            "The VPS Chrome collector supplies OnWin live odds."
+            "The local Chrome collector supplies OnWin live odds."
         )
 
     for name, starter in starters:

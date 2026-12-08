@@ -41,11 +41,19 @@ def _pid_path() -> Path:
 
 
 def _process_alive(pid: int) -> bool:
+    """True when pid is still a process.
+
+    On Windows, os.kill(pid, 0) can raise SystemError for a pid that is
+    already gone (WinError 34, "wrong diskette"). That is a dead pid, not
+    a reason to refuse to start.
+    """
     if pid <= 0:
         return False
     try:
         os.kill(pid, 0)
     except OSError:
+        return False
+    except SystemError:
         return False
     return True
 
@@ -56,7 +64,7 @@ def already_running() -> bool:
         return False
     try:
         pid = int(path.read_text(encoding="utf-8").strip() or "0")
-    except ValueError:
+    except (OSError, ValueError):
         return False
     if pid == os.getpid():
         return False
