@@ -76,6 +76,7 @@ class Diagnostics:
     etag: Optional[str] = None
     last_modified: Optional[str] = None
     cache_control: Optional[str] = None
+    request_host: Optional[str] = None
 
 
 def derive_catalogue_status(diagnostics: "Diagnostics") -> str:
@@ -507,4 +508,5 @@ def _diagnostics_to_dict(diagnostics: Optional[Diagnostics]) -> Optional[dict]:
         "etag": diagnostics.etag,
         "last_modified": diagnostics.last_modified,
         "cache_control": diagnostics.cache_control,
+        "request_host": diagnostics.request_host,
     }

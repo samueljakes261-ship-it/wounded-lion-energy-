@@ -119,10 +119,11 @@ def test_betika_subtype_list_includes_total():
 def test_onexbet_prematch_catalogue_is_vzip_not_games1x2_window():
     assert "Get1x2_VZip" in onexbet.PREMATCH_URL
     assert "games1x2" not in onexbet.PREMATCH_URL
-    assert "games1x2" in onexbet.LIVE_URL
-    assert "count=250" in onexbet.LIVE_URL
+    assert "Get1x2_VZip" in onexbet.LIVE_URL
+    assert "games1x2" not in onexbet.LIVE_URL
     assert all("Get1x2_VZip" in url for url in onexbet.PREMATCH_EXTRA_URLS)
     assert all("games1x2" not in url for url in onexbet.PREMATCH_EXTRA_URLS)
+    assert all("games1x2" not in url for url in onexbet.LIVE_EXTRA_URLS)
 
 
 def test_live_workers_poll_independently_of_prematch():
