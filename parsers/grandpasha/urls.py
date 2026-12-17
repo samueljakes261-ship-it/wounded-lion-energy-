@@ -1,9 +1,8 @@
 """GrandPasha request URLs.
 
-Live sports and live events use the captured paths and query. The
-prematch event URL is the same query on the `/prematch/` sibling and
-is discarded unless the response decrypts to the known event list.
-Championship requests are built only from a URL the page itself sent.
+Live sports and live events use the captured paths. Prematch tournament
+discovery uses the captured gettournamentsbygroupid request. No prematch
+event URL is built here: one was not present in the captured traffic.
 """
 
 from __future__ import annotations
@@ -54,17 +53,17 @@ def live_events_url(sport_id: int) -> str:
     return f"{_root()}/live/geteventslistwithstaketypes?{_event_query(sport_id)}"
 
 
-def prematch_sports_url() -> str:
-    return live_sports_url().replace("/live/sports?", "/prematch/sports?", 1)
-
-
-def prematch_events_url(sport_id: int) -> str:
-    """Sibling of the captured live event URL. Not used until it decrypts."""
-    return live_events_url(sport_id).replace(
-        "/live/geteventslistwithstaketypes?",
-        "/prematch/geteventslistwithstaketypes?",
-        1,
+def tournaments_by_group_url(group_id: int, time_filter: int = 0) -> str:
+    """Captured prematch discovery request. It does not include countryCode."""
+    query = urlencode(
+        [
+            ("groupId", str(int(group_id))),
+            ("timeFilter", str(int(time_filter))),
+            ("langId", LANG_ID),
+            ("partnerId", PARTNER_ID),
+        ]
     )
+    return f"{_root()}/prematch/gettournamentsbygroupid?{query}"
 
 
 def describe_url(url: str) -> str:

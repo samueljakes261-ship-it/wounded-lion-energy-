@@ -1,7 +1,8 @@
 """Independent GrandPasha live (4s) and prematch (90s) workers.
 
-Each worker owns one lane thread, one browser tab, and one publish
-lock. The live thread never waits on the prematch thread.
+Each worker owns one lane thread and one HTTP session. Neither opens a
+Chrome tab. A Cloudflare block uses a GrandPasha page that is already
+open. The live thread never waits on the prematch thread.
 """
 
 from __future__ import annotations
@@ -9,30 +10,17 @@ from __future__ import annotations
 import threading
 import time
 
-from parsers.grandpasha.browser import GrandpashaBrowser
-from parsers.grandpasha.catalogue import championship_ids, load_navigation
 from parsers.grandpasha.constants import (
-    LIVE_PAGE,
-    PREMATCH_PAGE,
     SITE,
     enabled,
+    group_ids,
     live_interval,
     prematch_interval,
 )
 from parsers.grandpasha.cycle import run_live_cycle, run_prematch_cycle
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
+from parsers.grandpasha.fetch import GrandpashaTransport
 from parsers.grandpasha.schedule import Lane, log
-from parsers.grandpasha.urls import championship_param
-
-
-def _page(kind: str, navigation: list[dict]) -> str:
-    if kind == "live" or not navigation:
-        return LIVE_PAGE if kind == "live" else PREMATCH_PAGE
-    row = navigation[0]
-    return (
-        "https://grandpashabet9100.com/tr/sport/pre-match/"
-        f"?sport={row['sport']}&country={row['country']}&champ={row['champ']}"
-    )
 
 
 class _Book:
@@ -124,14 +112,14 @@ class GrandpashaLiveWorker:
     def __init__(self, transport=None, decryptor=None, interval: float | None = None):
         self._transport = transport
         self._decryptor = decryptor or GrandpashaDecryptor()
-        self._browser = None
+        self._owned = None
         self._book = _Book("LIVE")
         self._sport_ids = [1]
         self._lane = Lane(
             "LIVE",
             live_interval() if interval is None else interval,
             self._cycle,
-            on_stop=self._close_browser,
+            on_stop=self._close_transport,
         )
 
     def start(self) -> None:
@@ -158,52 +146,44 @@ class GrandpashaLiveWorker:
 
     def _cycle(self) -> None:
         started = time.monotonic()
-        transport = self._transport or self._own_browser()
-        if transport is None:
-            self._book.publish([], None, started)
-            return
+        transport = self._transport or self._own_transport()
         cycle = run_live_cycle(transport, self._decryptor, self._sport_ids)
         if cycle.sports_ok:
             self._sport_ids = cycle.sport_ids
         keep = set(cycle.sport_ids) if cycle.sports_ok else None
         self._book.publish(cycle.polls, keep, started)
 
-    def _own_browser(self):
-        if self._browser is None:
-            self._browser = GrandpashaBrowser("LIVE", LIVE_PAGE)
-        return self._browser
+    def _own_transport(self):
+        if self._owned is None:
+            self._owned = GrandpashaTransport()
+        return self._owned
 
-    def _close_browser(self) -> None:
-        if self._browser is not None:
-            self._browser.close()
-            self._browser = None
+    def _close_transport(self) -> None:
+        if self._owned is not None:
+            self._owned.close()
+            self._owned = None
 
 
 class GrandpashaPrematchWorker:
-    def __init__(self, transport=None, decryptor=None, interval: float | None = None, navigation=None):
+    def __init__(self, transport=None, decryptor=None, interval: float | None = None, groups=None):
         self._transport = transport
         self._decryptor = decryptor or GrandpashaDecryptor()
-        self._navigation = navigation if navigation is not None else load_navigation()
-        self._browser = None
+        self._groups = list(groups) if groups is not None else group_ids()
+        self._owned = None
         self._book = _Book("PREMATCH")
-        self._cursor = 0
-        self._template: tuple[str, str] | None = None
+        self._catalogue: dict[int, list] = {}
         self._lane = Lane(
             "PREMATCH",
             prematch_interval() if interval is None else interval,
             self._cycle,
-            on_stop=self._close_browser,
+            on_stop=self._close_transport,
         )
 
     def start(self) -> None:
         if not enabled() and self._transport is None:
             log("PREMATCH", "worker starting skipped; GRANDPASHA_ENABLED=0")
             return
-        log(
-            "PREMATCH",
-            f"worker starting championships={len(self._navigation)} "
-            f"sports={sorted({row['sport'] for row in self._navigation})}",
-        )
+        log("PREMATCH", f"worker starting entry={SITE} groups={self._groups}")
         self._lane.start()
 
     def stop(self) -> None:
@@ -221,47 +201,49 @@ class GrandpashaPrematchWorker:
     def _thread(self):
         return self._lane.thread
 
-    def note_observed(self, urls: list[str]) -> None:
-        ids = championship_ids(self._navigation)
-        for url in urls:
-            param = championship_param(url, ids)
-            if param and "/prematch/" in url:
-                self._template = (url, param)
-                log("PREMATCH", f"observed championship parameter={param}")
-                return
+    def catalogue(self) -> list[dict]:
+        rows = []
+        for group_rows in self._catalogue.values():
+            rows.extend(group_rows)
+        return rows
 
     def _cycle(self) -> None:
         started = time.monotonic()
-        transport = self._transport or self._own_browser()
-        if transport is None:
-            self._book.publish([], None, started)
-            return
-        if self._browser is not None:
-            self.note_observed(list(self._browser.observed))
-        cycle = run_prematch_cycle(
-            transport,
-            self._decryptor,
-            self._navigation,
-            self._template,
-            self._cursor,
+        transport = self._transport or self._own_transport()
+        cycle = run_prematch_cycle(transport, self._decryptor, self._groups)
+        failed = []
+        for group in cycle.groups:
+            if group.ok:
+                self._catalogue[group.group_id] = list(group.tournaments)
+            else:
+                failed.append(group)
+        names = ", ".join(
+            f"{row['tournament_id']}:{row['tournament_en'] or row['tournament']}"
+            for row in self.catalogue()
         )
-        self._cursor = cycle.cursor
-        # Championship polls are keyed by championship id and must not
-        # be wiped by the sport-id set from the sports list.
-        self._book.publish(cycle.polls, None, started)
         log(
             "PREMATCH",
-            f"discovery={cycle.discovery} requested={cycle.championships_requested} "
-            f"deferred={cycle.championships_deferred}",
+            f"submit tournaments={len(self.catalogue())} "
+            f"failed_groups={len(failed)} names={names}",
         )
+        self._book.publish([], None, started)
+        if any(group.ok for group in cycle.groups):
+            with self._book._lock:
+                self._book._state["status"] = "running"
+                self._book._state["error"] = (
+                    None if not failed else f"{len(failed)} group(s) failed"
+                )
+                self._book._state["last_update_at"] = time.time()
+                self._book._state["event_count"] = 0
+                self._book._state["consecutive_failures"] = 0
 
-    def _own_browser(self):
-        if self._browser is None:
-            self._browser = GrandpashaBrowser("PREMATCH", _page("prematch", self._navigation))
-        return self._browser
+    def _own_transport(self):
+        if self._owned is None:
+            self._owned = GrandpashaTransport()
+        return self._owned
 
-    def _close_browser(self) -> None:
-        if self._browser is not None:
-            self._browser.close()
-            self._browser = None
+    def _close_transport(self) -> None:
+        if self._owned is not None:
+            self._owned.close()
+            self._owned = None
 

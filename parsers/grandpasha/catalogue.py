@@ -59,6 +59,52 @@ def live_sport_ids(sports: list[dict]) -> list[int]:
     return ids
 
 
+def parse_tournaments(data) -> list[dict]:
+    """Rows from a decrypted gettournamentsbygroupid body.
+
+    The captured group 2348 body is a flat list of tournaments. It has
+    names and event counts, and no prices.
+    """
+    if isinstance(data, dict):
+        data = data.get("tournaments") or data.get("data")
+    if not isinstance(data, list):
+        raise CatalogueError("tournament response is not a list")
+    rows = []
+    seen = set()
+    for row in data:
+        if not isinstance(row, dict) or row.get("TournamentId") is None:
+            continue
+        try:
+            tournament_id = int(row["TournamentId"])
+        except (TypeError, ValueError):
+            continue
+        if tournament_id in seen:
+            continue
+        seen.add(tournament_id)
+        try:
+            championship_id = int(row["ChampionshipId"]) if row.get("ChampionshipId") is not None else None
+        except (TypeError, ValueError):
+            championship_id = None
+        try:
+            sport_id = int(row["SportId"]) if row.get("SportId") is not None else None
+        except (TypeError, ValueError):
+            sport_id = None
+        rows.append(
+            {
+                "tournament_id": tournament_id,
+                "tournament": str(row.get("TournamentName") or "").strip(),
+                "tournament_en": str(row.get("EnglishTournamentName") or "").strip(),
+                "championship_id": championship_id,
+                "championship": str(row.get("ChampionshipName") or "").strip(),
+                "championship_en": str(row.get("EnglishChampionshipName") or "").strip(),
+                "sport_id": sport_id,
+                "sport": str(row.get("EnglishSportName") or row.get("SportName") or "").strip(),
+                "events": _count(row.get("EventsCount")),
+            }
+        )
+    return rows
+
+
 def load_navigation(path: Path | None = None) -> list[dict]:
     raw = json.loads((path or _NAVIGATION).read_text(encoding="utf-8"))
     rows = []

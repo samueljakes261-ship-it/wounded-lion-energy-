@@ -192,78 +192,44 @@ def test_live_cycle_keeps_a_failed_sport_from_wiping_football(decryptor, sports_
     assert all(sport["championships"] == [] for sport in sports)
 
 
-def test_failed_championship_does_not_drop_the_other(decryptor, earlier_body):
-    rows = [
-        {"sport": 1, "country": 10, "champ": 111},
-        {"sport": 1, "country": 10, "champ": 222},
-    ]
-    template = (
-        "https://sport.grndspr2.com/x/prematch/geteventslistwithstaketypes"
-        "?sportId=1&champId=111&langId=4"
-    )
-    transport = MapTransport(
-        {
-            "/prematch/sports?": FetchResult(url="", status=403, body="<html>"),
-            "stakesId=": FetchResult(url="", status=404, body=""),
-            "champId=111": earlier_body,
-            "champId=222": FetchResult(url="", status=500, body="", error="HTTP 500"),
-        }
-    )
-    cycle = run_prematch_cycle(
-        transport,
-        decryptor,
-        rows,
-        (template, "champId"),
-        cursor=0,
-        deadline_s=0,
-        batch_size=6,
-    )
-    by_key = {poll.key: poll for poll in cycle.polls}
-    assert by_key[("champ", 111)].ok is True
-    assert by_key[("champ", 111)].matches
-    assert by_key[("champ", 222)].ok is False
-    book = _Book("PREMATCH")
-    book.publish(cycle.polls, None, time.monotonic())
-    kept = {match.event_id for match in book.get_matches()}
-    assert kept
-    assert all(match.feed_type == "prematch" for match in book.get_matches())
-    book.publish(
-        [poll for poll in cycle.polls if poll.key == ("champ", 222)],
-        None,
-        time.monotonic(),
-    )
-    assert {match.event_id for match in book.get_matches()} == kept
+def test_group_2348_decrypts_to_eight_tournaments(decryptor):
+    body = (FIXTURES / "tournaments_group_2348.json").read_text(encoding="utf-8")
+    rows = json.loads(decryptor.decrypt(json.loads(body)["payload"]))
+    assert len(rows) == 8
+    bundesliga = next(row for row in rows if row["TournamentId"] == 4261)
+    assert bundesliga["EnglishTournamentName"] == "Germany. Bundesliga"
+    assert bundesliga["ChampionshipId"] == 1230
+    assert bundesliga["EnglishChampionshipName"] == "Germany"
+    assert bundesliga["SportId"] == 1
+    assert bundesliga["EventsCount"] == 19
+    assert "F" not in bundesliga
+    transport = MapTransport({"groupId=2348": body, "groupId=9999": FetchResult(url="", status=500, error="HTTP 500")})
+    cycle = run_prematch_cycle(transport, decryptor, [2348, 2348, 9999])
+    by_group = {group.group_id: group for group in cycle.groups}
+    assert by_group[2348].ok is True
+    assert len(by_group[2348].tournaments) == 8
+    assert by_group[9999].ok is False
+    assert len(cycle.tournaments) == 8
+    assert transport.calls.count(next(url for url in transport.calls if "groupId=2348" in url)) == 1
+    worker = GrandpashaPrematchWorker(transport=transport, decryptor=decryptor, groups=[2348, 9999], interval=999)
+    worker._cycle()
+    assert len(worker.catalogue()) == 8
+    worker._groups = [9999]
+    worker._cycle()
+    assert len(worker.catalogue()) == 8
+    assert worker.get_matches() == []
 
 
-def test_sport_level_prematch_response_skips_championships_it_already_returned(decryptor, earlier_body):
-    events = json.loads(decryptor.decrypt(json.loads(earlier_body)["payload"]))
-    prematch_event = next(event for event in events if event.get("ES") == "Başlamadı")
-    champ = int(prematch_event["CId"])
-    rows = [
-        {"sport": 1, "country": int(prematch_event["RId"]), "champ": champ},
-        {"sport": 1, "country": 1, "champ": champ + 1},
-    ]
-    transport = MapTransport(
-        {
-            "/prematch/sports?": FetchResult(url="", status=404, body=""),
-            "stakesId=": earlier_body,
-        }
-    )
-    cycle = run_prematch_cycle(
-        transport,
-        decryptor,
-        rows,
-        (
-            "https://sport.grndspr2.com/x/prematch/geteventslistwithstaketypes?sportId=1&champId=1",
-            "champId",
-        ),
-        cursor=0,
-        deadline_s=0,
-        batch_size=6,
-    )
-    assert champ in cycle.covered
-    assert not any(f"champId={champ}" in url for url in transport.calls)
-    assert any(f"champId={champ + 1}" in url for url in transport.calls)
+def test_discovery_tournament_ids_overlap_navigation_champs():
+    rows = load_navigation()
+    champs = championship_ids(rows)
+    countries = {row["country"] for row in rows}
+    assert 4261 in champs
+    assert 4484 in champs
+    assert 1230 in countries
+    assert 1287 in countries
+    assert 2348 not in champs
+    assert 2348 not in countries
 
 
 def test_live_ticks_while_prematch_is_still_running():
@@ -345,18 +311,24 @@ def test_grandpasha_quote_matches_another_book_without_changing_its_rows():
     assert {match.bookmaker for match in found[0].matches} == {"GrandPasha", "Betkanyon"}
 
 
-def test_prematch_worker_observes_championship_parameter_only_from_prematch_urls():
-    worker = GrandpashaPrematchWorker(
-        transport=MapTransport({}),
-        navigation=[{"sport": 1, "country": 2, "champ": 55}],
-        interval=999,
-    )
-    worker.note_observed(
-        [
-            "https://sport.grndspr2.com/x/live/geteventslistwithstaketypes?sportId=1&champId=55",
-            "https://sport.grndspr2.com/x/prematch/geteventslistwithstaketypes?sportId=1&champId=55",
-        ]
-    )
-    assert worker._template is not None
-    assert "/prematch/" in worker._template[0]
-    assert worker._template[1] == "champId"
+def test_http_batches_run_concurrently_and_do_not_open_tabs():
+    from parsers.grandpasha.fetch import GrandpashaHttpTransport
+
+    assert not Path("parsers/grandpasha/browser.py").exists()
+    source = Path("parsers/grandpasha/fetch.py").read_text(encoding="utf-8")
+    assert "new_page" not in source
+    starts = []
+
+    def getter(url):
+        starts.append(time.monotonic())
+        time.sleep(0.2)
+        return FetchResult(url=url, status=200, body="{}")
+
+    transport = GrandpashaHttpTransport(batch_size=4, getter=getter)
+    began = time.monotonic()
+    rows = transport.get_many(["a", "b", "a", "c", "d"])
+    elapsed = time.monotonic() - began
+    assert len(rows) == 5
+    assert len(starts) == 4
+    assert elapsed < 0.45
+    assert max(starts) - min(starts) < 0.15

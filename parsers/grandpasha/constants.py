@@ -72,6 +72,30 @@ def enabled() -> bool:
     }
 
 
+def fetch_batch_size() -> int:
+    """Same bound BetKanyon uses for one concurrent prematch batch."""
+    try:
+        value = int(os.getenv("GRANDPASHA_FETCH_BATCH", "8"))
+    except ValueError:
+        return 8
+    return value if value > 0 else 8
+
+
+def group_ids() -> list[int]:
+    """Prematch groups the site has actually requested. Default is the captured id."""
+    raw = os.getenv("GRANDPASHA_GROUP_IDS", "2348")
+    ids = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.append(int(part))
+        except ValueError:
+            continue
+    return ids or [2348]
+
+
 def cdp_url() -> str:
     return (
         os.environ.get("GRANDPASHA_CDP_URL")
