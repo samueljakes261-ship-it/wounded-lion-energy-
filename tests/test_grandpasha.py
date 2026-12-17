@@ -24,7 +24,7 @@ from parsers.grandpasha.decryptor import DecryptError, GrandpashaDecryptor
 from parsers.grandpasha.parser import is_in_play, parse_events
 from parsers.grandpasha.schedule import Lane
 from parsers.grandpasha.urls import championship_param, live_events_url, with_championship
-from parsers.grandpasha.worker import GrandpashaPrematchWorker, _Book
+from parsers.grandpasha.worker import GrandpashaLiveWorker, GrandpashaPrematchWorker, _Book
 
 FIXTURES = Path("parsers/grandpasha/fixtures")
 
@@ -258,6 +258,39 @@ def test_live_ticks_while_prematch_is_still_running():
         if item[0] == "LIVE" and prematch_start < item[2] < prematch_end
     ]
     assert len(live_during) >= 2
+
+
+def test_delayed_prematch_requests_do_not_stall_live_polls(capsys):
+    live_calls = []
+    window = {}
+
+    class LiveTransport:
+        def get_many(self, urls):
+            live_calls.append(time.monotonic())
+            return [FetchResult(url=url, status=503, error="HTTP 503") for url in urls]
+
+    class SlowPrematch:
+        def get_many(self, urls):
+            window["start"] = time.monotonic()
+            time.sleep(0.45)
+            window["end"] = time.monotonic()
+            return [FetchResult(url=url, status=503, error="HTTP 503") for url in urls]
+
+    prematch = GrandpashaPrematchWorker(
+        transport=SlowPrematch(), groups=[2348, 4484], interval=30
+    )
+    live = GrandpashaLiveWorker(transport=LiveTransport(), interval=0.05)
+    prematch.start()
+    live.start()
+    time.sleep(0.7)
+    live.stop()
+    prematch.stop()
+    during = [stamp for stamp in live_calls if window["start"] < stamp < window["end"]]
+    assert len(during) >= 2
+    output = capsys.readouterr().out
+    live_lines = [line for line in output.splitlines() if "[GRANDPASHA LIVE]" in line]
+    assert len(live_lines) >= 2
+    assert any("poll start" in line for line in live_lines)
 
 
 def test_a_busy_lane_skips_instead_of_queueing():
