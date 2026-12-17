@@ -706,6 +706,8 @@ _orbit_prematch_worker: OrbitPrematchWorker | None = None
 _onwin_prematch_worker: OnwinPrematchWorker | None = None
 _kolay90_prematch_worker: Kolay90PrematchWorker | None = None
 _kolay90_live_worker = None
+_grandpasha_live_worker = None
+_grandpasha_prematch_worker = None
 _prematch_last_matched = 0
 _prematch_last_opportunities = 0
 _last_live_matched = 0
@@ -793,6 +795,41 @@ def stop_kolay90_live_worker():
         _kolay90_live_worker = None
 
 
+def _get_grandpasha_live_worker():
+    """GrandPasha live polls. Its thread and browser tab are not the prematch ones."""
+    global _grandpasha_live_worker
+    if _grandpasha_live_worker is None:
+        from parsers.grandpasha.worker import GrandpashaLiveWorker
+
+        _grandpasha_live_worker = GrandpashaLiveWorker()
+        _grandpasha_live_worker.start()
+    return _grandpasha_live_worker
+
+
+def stop_grandpasha_live_worker():
+    global _grandpasha_live_worker
+    if _grandpasha_live_worker is not None:
+        _grandpasha_live_worker.stop()
+        _grandpasha_live_worker = None
+
+
+def _get_grandpasha_prematch_worker():
+    global _grandpasha_prematch_worker
+    if _grandpasha_prematch_worker is None:
+        from parsers.grandpasha.worker import GrandpashaPrematchWorker
+
+        _grandpasha_prematch_worker = GrandpashaPrematchWorker()
+        _grandpasha_prematch_worker.start()
+    return _grandpasha_prematch_worker
+
+
+def stop_grandpasha_prematch_worker():
+    global _grandpasha_prematch_worker
+    if _grandpasha_prematch_worker is not None:
+        _grandpasha_prematch_worker.stop()
+        _grandpasha_prematch_worker = None
+
+
 # ============================================================
 # BETFAIR VALUEBETS FEED (external opportunity snapshot; not a
 # Kenyan bookmaker and not part of the Turkish 1X2 pipeline)
@@ -846,6 +883,10 @@ def start_prematch_workers():
         ("Orbit prematch", _get_orbit_prematch_worker),
         ("Kolay90 prematch", _get_kolay90_prematch_worker),
     ]
+    from parsers.grandpasha.constants import enabled as grandpasha_enabled
+
+    if grandpasha_enabled():
+        starters.append(("GrandPasha prematch", _get_grandpasha_prematch_worker))
     if onwin_prematch_browser_enabled():
         starters.insert(2, ("OnWin prematch", _get_onwin_prematch_worker))
     else:
@@ -884,6 +925,10 @@ def start_workers():
         ("Orbit", _get_orbit_worker),
     ]
     starters.append(("Kolay90 live", _get_kolay90_live_worker))
+    from parsers.grandpasha.constants import enabled as grandpasha_enabled
+
+    if grandpasha_enabled():
+        starters.append(("GrandPasha live", _get_grandpasha_live_worker))
     if onwin_live_enabled():
         starters.insert(0, ("OnWin", _get_onwin_handle))
     else:
@@ -913,6 +958,8 @@ _worker_restart_at = {
     "orbit_prematch": 0.0,
     "onwin_prematch": 0.0,
     "kolay90_prematch": 0.0,
+    "grandpasha": 0.0,
+    "grandpasha_prematch": 0.0,
     "betfair": 0.0,
 }
 
@@ -1012,6 +1059,26 @@ async def _ensure_workers_alive():
             "kolay90_prematch",
             stop_kolay90_prematch_worker,
             _get_kolay90_prematch_worker,
+        )
+
+    if (
+        _grandpasha_live_worker is not None
+        and not _worker_alive(_grandpasha_live_worker._thread)
+    ):
+        await _restart_worker(
+            "grandpasha",
+            stop_grandpasha_live_worker,
+            _get_grandpasha_live_worker,
+        )
+
+    if (
+        _grandpasha_prematch_worker is not None
+        and not _worker_alive(_grandpasha_prematch_worker._thread)
+    ):
+        await _restart_worker(
+            "grandpasha_prematch",
+            stop_grandpasha_prematch_worker,
+            _get_grandpasha_prematch_worker,
         )
 
 # ============================================================
@@ -1592,6 +1659,16 @@ async def collect_opportunities(bankroll=1000):
         if not _check_feed_freshness("Kolay90", kolay_age, now):
             matches.extend(_kolay90_live_worker.get_matches())
 
+    if _grandpasha_live_worker is not None:
+        try:
+            gp_status = _grandpasha_live_worker.get_status()
+            gp_last = gp_status.get("last_update_at")
+            gp_age = (now - gp_last) if gp_last else None
+            if not _check_feed_freshness("GrandPasha", gp_age, now):
+                matches.extend(_grandpasha_live_worker.get_matches())
+        except Exception as exc:
+            print(f"[GRANDPASHA LIVE] book was not readable ({type(exc).__name__})")
+
     # Live pipeline must never ingest prematch MatchOdds even if a
     # worker handle were accidentally shared.
     matches = [
@@ -1957,6 +2034,7 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         and _orbit_prematch_worker is None
         and _kolay90_prematch_worker is None
         and _onwin_prematch_worker is None
+        and _grandpasha_prematch_worker is None
         and not remote_is_fresh(now_dt)
         and not onwin_prematch_fresh(now_dt)
     ):
@@ -1979,6 +2057,11 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         else []
     )
     matches.extend(prefer_remote_kolay90(worker_kolay90, now_dt))
+    if _grandpasha_prematch_worker is not None:
+        try:
+            matches.extend(_grandpasha_prematch_worker.get_matches())
+        except Exception as exc:
+            print(f"[GRANDPASHA PREMATCH] book was not readable ({type(exc).__name__})")
     matches = [
         match
         for match in matches
@@ -2408,6 +2491,20 @@ def _write_status(
     orbit_pm_age = (now - orbit_pm_last) if orbit_pm_last else None
     k90_pm_age = (now - k90_pm_last) if k90_pm_last else None
     onwin_pm_age = (now - onwin_pm_last) if onwin_pm_last else None
+    gp_live_status = (
+        _grandpasha_live_worker.get_status()
+        if _grandpasha_live_worker is not None
+        else {"status": "stopped", "error": None, "last_update_at": None}
+    )
+    gp_pm_status = (
+        _grandpasha_prematch_worker.get_status()
+        if _grandpasha_prematch_worker is not None
+        else {"status": "stopped", "error": None, "last_update_at": None}
+    )
+    gp_live_last = gp_live_status.get("last_update_at")
+    gp_pm_last = gp_pm_status.get("last_update_at")
+    gp_live_age = (now - gp_live_last) if gp_live_last else None
+    gp_pm_age = (now - gp_pm_last) if gp_pm_last else None
     from parsers.kolay90_prematch.snapshot import remote_collection_age
     from parsers.onwin.remote_snapshot import remote_collection_age as onwin_remote_age
 
@@ -2555,6 +2652,31 @@ def _write_status(
                 onwin_pm_age,
                 onwin_pm_alive,
                 onwin_pm_status,
+                now_dt,
+                max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
+            ),
+            "grandpasha": _collector_snapshot(
+                "GrandPasha",
+                gp_live_status.get("status"),
+                gp_live_age,
+                _worker_alive(
+                    _grandpasha_live_worker._thread
+                    if _grandpasha_live_worker
+                    else None
+                ),
+                gp_live_status,
+                now_dt,
+            ),
+            "grandpasha_prematch": _collector_snapshot(
+                "GrandPasha Prematch",
+                gp_pm_status.get("status"),
+                gp_pm_age,
+                _worker_alive(
+                    _grandpasha_prematch_worker._thread
+                    if _grandpasha_prematch_worker
+                    else None
+                ),
+                gp_pm_status,
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),

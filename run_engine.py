@@ -11,6 +11,8 @@ from collector import (
     stop_betkanyon_worker,
     stop_kolay90_live_worker,
     stop_kolay90_prematch_worker,
+    stop_grandpasha_live_worker,
+    stop_grandpasha_prematch_worker,
     stop_onwin_prematch_worker,
     stop_onwin_worker,
     stop_orbit_prematch_worker,
@@ -37,6 +39,8 @@ async def restart_workers_gracefully():
         stop_kolay90_prematch_worker()
         stop_kolay90_live_worker()
         stop_onwin_prematch_worker()
+        stop_grandpasha_live_worker()
+        stop_grandpasha_prematch_worker()
         if is_prematch_only():
             start_prematch_workers()
         else:
@@ -105,6 +109,8 @@ async def main():
         stop_kolay90_prematch_worker()
         stop_kolay90_live_worker()
         stop_onwin_prematch_worker()
+        stop_grandpasha_live_worker()
+        stop_grandpasha_prematch_worker()
         stop_betfair_worker()
         print("Workers stopped. Goodbye.")
 

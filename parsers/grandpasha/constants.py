@@ -1,0 +1,80 @@
+"""GrandPasha host, confirmed live query, and poll intervals.
+
+The live event URL and stake list come from a browser capture that
+decrypted into the live football board. Prematch championship ids come
+from the captured prematch page URLs. A prematch XHR is only used after
+a browser response decrypts into the known event list, or after the
+page itself requests that URL.
+"""
+
+from __future__ import annotations
+
+import os
+
+BOOKMAKER = "GrandPasha"
+
+API_HOST = "https://sport.grndspr2.com"
+API_PREFIX = "f60bc2c4-e963-442d-bd37-c3e6a49c9493"
+LANG_ID = "4"
+PARTNER_ID = "255"
+COUNTRY_CODE = "KE"
+
+# Stake ids on the captured live geteventslistwithstaketypes request.
+LIVE_STAKES = (
+    1,
+    702,
+    3,
+    2533,
+    2,
+    2532,
+    313638,
+    313639,
+    37,
+    402315,
+    447974,
+)
+
+SITE = "https://grandpashabet9100.com/?btag=38644247_484946"
+LIVE_PAGE = "https://grandpashabet9100.com/tr/sport/live"
+PREMATCH_PAGE = "https://grandpashabet9100.com/tr/sport/pre-match/"
+
+TARGET_OU_LINE = 2.5
+MIN_ODDS = 1.01
+MAX_ODDS = 1000.0
+
+# Match result and full-time totals, verified on decrypted football rows.
+MATCH_RESULT_MARKET_ID = 1
+TOTAL_MARKET_IDS = (3, -3)
+
+
+def _interval(name: str, default: str) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError:
+        return float(default)
+    return value if value > 0 else float(default)
+
+
+def live_interval() -> float:
+    return _interval("GRANDPASHA_LIVE_INTERVAL", "4")
+
+
+def prematch_interval() -> float:
+    return _interval("GRANDPASHA_PREMATCH_INTERVAL", "90")
+
+
+def enabled() -> bool:
+    return os.getenv("GRANDPASHA_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def cdp_url() -> str:
+    return (
+        os.environ.get("GRANDPASHA_CDP_URL")
+        or os.environ.get("KOLAY90_CDP_URL")
+        or "http://127.0.0.1:9222"
+    ).strip()
