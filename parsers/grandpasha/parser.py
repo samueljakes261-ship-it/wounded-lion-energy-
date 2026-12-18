@@ -1,13 +1,23 @@
 """Parse a decrypted GrandPasha event list into MatchOdds.
 
-Built from the captured flat event arrays. Market id 1 with selection
-codes 1/2/3 is Maç Sonucu. Market ids 3 and -3 named Toplam, line field
-`A` equal to 2.5, are over/under. Other market ids are left unmapped.
+Built from the captured flat event arrays. The full-time match result
+is market id 1 named Maç Sonucu (or Sonuç on the main event only),
+with selection codes 1/2/3. Market ids 3 and -3 named Toplam, line
+field `A` equal to 2.5, are over/under. Other market ids are left
+unmapped.
+
+The same fixture is also sent as separate events for each half,
+corners, cards, fouls and players. Those events reuse market id 1 and
+the same team names. Only the main event (empty period name, no
+market-family suffix) is priced. On that event the full-time result
+is chosen by its name, not by whichever id-1 market appears first.
 
 On the captured payloads every market object has IsA false while its
 selections have IsA true and a decimal price, so market IsA is not
 treated as suspended. A selection with IsA false is omitted. A missing
-1X2 side drops that market rather than being stored as zero.
+1X2 side drops that market rather than being stored as zero. A 1X2
+whose prices cannot be a match-result book is dropped rather than
+published.
 """
 
 from __future__ import annotations
@@ -23,6 +33,33 @@ from parsers.grandpasha.constants import (
     MIN_ODDS,
     TARGET_OU_LINE,
     TOTAL_MARKET_IDS,
+)
+from parsers.grandpasha.schedule import log
+
+# Same bounds the BetKanyon prematch parser uses. A real 1X2 sits
+# around 1.0-1.3. A sum near 0.17 is another market's prices.
+_MIN_IMPLIED = 0.95
+_MAX_IMPLIED = 1.35
+_MATCH_RESULT_NAMES = {
+    "mac sonucu",
+    "sonuc",
+    "match result",
+    "match odds",
+    "full time result",
+    "1x2",
+}
+# Digitain appends these to the event name for sibling boards that
+# share the fixture's teams and reuse market id 1.
+_SIBLING_SUFFIXES = (
+    "1. yari",
+    "2. yari",
+    "ilk yari",
+    "kornerler",
+    "sari kartlar",
+    "kartlar",
+    "fauller",
+    "oyuncular",
+    "handikap",
 )
 
 _NOT_STARTED = {
@@ -92,6 +129,8 @@ def parse_events(data, feed: str, now: datetime | None = None) -> dict:
             seen.add(key)
             matches.append(match)
 
+    matches = _drop_ambiguous(matches)
+
     return {
         "matches": matches,
         "events": events,
@@ -144,6 +183,9 @@ def _identity(event: dict) -> dict | None:
 
 
 def _markets(event, identity, feed, status, playing, collected) -> list[MatchOdds]:
+    if not _is_main_fixture(event):
+        _note_skipped_sibling(event)
+        return []
     rows = []
     result = _match_result(event)
     if result is not None:
@@ -160,9 +202,13 @@ def _markets(event, identity, feed, status, playing, collected) -> list[MatchOdd
                 playing,
                 collected,
                 {
-                    "home": result["home"],
-                    "draw": result["draw"],
-                    "away": result["away"],
+                    "event_id": identity["event_id"],
+                    "event_name": str(event.get("N") or ""),
+                    "market_id": result["market_id"],
+                    "market_name": result["market_name"],
+                    "home": result["runners"]["home"],
+                    "draw": result["runners"]["draw"],
+                    "away": result["runners"]["away"],
                 },
             )
         )
@@ -225,21 +271,95 @@ def _quote(identity, market, home, draw, away, line, feed, status, playing, coll
 
 
 def _match_result(event: dict) -> dict | None:
-    market = _market(event, lambda item: _market_id(item) == MATCH_RESULT_MARKET_ID)
-    if market is None or "sonucu" not in _fold(market.get("N")):
+    market = _full_time_result_market(event)
+    if market is None:
         return None
     prices = {}
+    runners = {}
     for stake in market.get("Stakes") or []:
         if not isinstance(stake, dict) or stake.get("IsA") is False:
+            continue
+        # A line on the selection means this is a handicap or total
+        # stuffed into an id-1 market, not the plain 1X2.
+        if _line(stake.get("A")) is not None:
             continue
         side = _result_side(stake)
         price = _price(stake.get("F"))
         if side is None or price is None or side in prices:
             continue
         prices[side] = price
+        runners[side] = {
+            "stake_id": stake.get("Id"),
+            "code": stake.get("SC"),
+            "name": stake.get("N"),
+            "odds": price,
+        }
     if set(prices) != {"home", "draw", "away"}:
         return None
-    return prices
+    implied = (1.0 / prices["home"]) + (1.0 / prices["draw"]) + (1.0 / prices["away"])
+    if not _MIN_IMPLIED <= implied <= _MAX_IMPLIED:
+        log(
+            "PARSE",
+            "reject 1X2 "
+            f"event={event.get('Id')} {event.get('HT')} vs {event.get('AT')} "
+            f"market={market.get('N')!r} "
+            f"prices={prices['home']}/{prices['draw']}/{prices['away']} "
+            f"implied={implied:.4f}",
+        )
+        return None
+    return {
+        "home": prices["home"],
+        "draw": prices["draw"],
+        "away": prices["away"],
+        "market_id": _market_id(market),
+        "market_name": market.get("N"),
+        "runners": runners,
+        "implied": implied,
+    }
+
+
+def explain_1x2(event: dict, feed: str = "live", now: datetime | None = None) -> dict:
+    """Source identifiers beside the parsed 1X2 for one event.
+
+    `parsed` is what this parser would publish. It stays empty when the
+    event is a period, corner, card or other sibling, or when the prices
+    are not a complete valid match result.
+    """
+    parsed = parse_events([event], feed, now=now)
+    row = next((match for match in parsed["matches"] if match.market == "1X2"), None)
+    market = _full_time_result_market(event) if _is_main_fixture(event) else None
+    runners = []
+    if isinstance(market, dict):
+        for stake in market.get("Stakes") or []:
+            if not isinstance(stake, dict):
+                continue
+            runners.append(
+                {
+                    "stake_id": stake.get("Id"),
+                    "code": stake.get("SC"),
+                    "name": stake.get("N"),
+                    "odds": stake.get("F"),
+                    "side": _result_side(stake),
+                }
+            )
+    return {
+        "source_event_id": None if event.get("Id") is None else str(event.get("Id")),
+        "source_event_name": event.get("N"),
+        "period": event.get("PN") or "",
+        "source_market_id": None if market is None else _market_id(market),
+        "source_market_name": None if market is None else market.get("N"),
+        "runners": runners,
+        "parsed": None
+        if row is None
+        else {
+            "home": row.home_odds,
+            "draw": row.draw_odds,
+            "away": row.away_odds,
+            "home_team": row.home_team,
+            "away_team": row.away_team,
+            "collected_at": row.collected_at.isoformat(),
+        },
+    }
 
 
 def _total_2_5(event: dict) -> dict | None:
@@ -265,6 +385,80 @@ def _total_2_5(event: dict) -> dict | None:
             preferred = prices
             break
     return preferred
+
+
+def _full_time_result_market(event: dict) -> dict | None:
+    for market in event.get("StakeTypes") or []:
+        if not isinstance(market, dict):
+            continue
+        if _market_id(market) != MATCH_RESULT_MARKET_ID:
+            continue
+        if _is_full_time_result_name(market.get("N")):
+            return market
+    return None
+
+
+def _is_full_time_result_name(name) -> bool:
+    return _fold(name) in _MATCH_RESULT_NAMES
+
+
+def _is_main_fixture(event: dict) -> bool:
+    if str(event.get("PN") or "").strip():
+        return False
+    name = _fold(event.get("N"))
+    return not any(name.endswith(suffix) for suffix in _SIBLING_SUFFIXES)
+
+
+def _note_skipped_sibling(event: dict) -> None:
+    """Log a sibling that the old name check would have priced as 1X2."""
+    for market in event.get("StakeTypes") or []:
+        if not isinstance(market, dict):
+            continue
+        if _market_id(market) != MATCH_RESULT_MARKET_ID:
+            continue
+        folded = _fold(market.get("N"))
+        # "Sonuç" on a half was already ignored. Log the names the old
+        # substring check would have accepted, plus a full-time label
+        # sitting on a sibling event.
+        if "sonucu" not in folded and folded != "mac sonucu":
+            continue
+        log(
+            "PARSE",
+            "skip sibling "
+            f"event={event.get('Id')} name={event.get('N')!r} "
+            f"period={event.get('PN')!r} market={market.get('N')!r}",
+        )
+        return
+
+
+def _drop_ambiguous(matches: list[MatchOdds]) -> list[MatchOdds]:
+    """Drop every GrandPasha row the matcher cannot tell apart.
+
+    Two different event ids that share the engine's event key would
+    let the first row's prices be published against the other fixture.
+    Neither row is published.
+    """
+    from engine.matcher import EventMatcher
+
+    matcher = EventMatcher()
+    groups: dict[tuple, set] = {}
+    keyed = []
+    for match in matches:
+        key = (matcher.same_event_key(match), match.market, match.line)
+        keyed.append(key)
+        groups.setdefault(key, set()).add(match.event_id)
+    ambiguous = {key for key, event_ids in groups.items() if len(event_ids) > 1}
+    if not ambiguous:
+        return matches
+    for match, key in zip(matches, keyed):
+        if key in ambiguous:
+            log(
+                "PARSE",
+                "reject ambiguous "
+                f"event={match.event_id} {match.home_team} vs {match.away_team} "
+                f"market={match.market}",
+            )
+    return [match for match, key in zip(matches, keyed) if key not in ambiguous]
 
 
 def _market(event: dict, predicate) -> dict | None:
@@ -296,11 +490,12 @@ def _result_side(stake: dict) -> str | None:
 
 def _result_name(name) -> str | None:
     folded = _fold(name)
-    if folded == "x" or folded.startswith("beraber"):
+    compact = folded.replace(" ", "")
+    if folded == "x" or folded.startswith("beraber") or compact in {"x", "draw"}:
         return "draw"
-    if folded.startswith("ev sahibi"):
+    if folded.startswith("ev sahibi") or compact in {"1", "w1", "win1", "home"}:
         return "home"
-    if folded.startswith("deplasman"):
+    if folded.startswith("deplasman") or compact in {"2", "w2", "win2", "away"}:
         return "away"
     return None
 
