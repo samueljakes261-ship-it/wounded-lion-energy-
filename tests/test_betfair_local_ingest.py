@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -127,6 +128,75 @@ def test_an_empty_post_leaves_the_previous_book(snapshots):
     result = accept_remote_snapshot("live", {"matches": []}, "Bearer local-test-token", now)
     assert result == {"accepted": False, "reason": "no matches"}
     assert live_feed(now)["event_count"] == 1
+
+
+def test_betfair_route_reads_the_token_from_the_checkout_env(snapshots, monkeypatch, tmp_path):
+    import api
+
+    now = snapshots
+    monkeypatch.delenv("BETFAIR_EXCHANGE_INGEST_TOKEN")
+    (tmp_path / ".env").write_text(
+        "BETFAIR_EXCHANGE_INGEST_TOKEN=from-file\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(api, "_ROOT", tmp_path)
+    result = api.ingest_betfair_live(
+        {"matches": [_row("live", now)]},
+        "Bearer from-file",
+    )
+    assert result["accepted"] is True
+
+
+def test_betfair_paths_are_registered():
+    import api
+
+    paths = {getattr(route, "path", None) for route in api.app.routes}
+    assert "/betfair/live" in paths
+    assert "/betfair/prematch" in paths
+
+
+def test_a_missing_route_logs_the_url_and_body(monkeypatch, capsys):
+    class Response:
+        status_code = 404
+        text = '{"detail":"Not Found"}'
+
+        def json(self):
+            return {"detail": "Not Found"}
+
+    monkeypatch.setenv("BETFAIR_EXCHANGE_INGEST_TOKEN", "token")
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.local_collector.match_to_payload",
+        lambda _match: {"bookmaker": "Betfair"},
+    )
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.local_collector.time.sleep",
+        lambda _seconds: None,
+    )
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.local_collector.requests.post",
+        lambda *args, **kwargs: Response(),
+    )
+    from parsers.betfair_exchange.local_collector import transmit
+
+    assert transmit([object()], "https://api.lintonbeautynrb.org/betfair/live") is False
+    output = capsys.readouterr().out
+    assert "HTTP 404" in output
+    assert "https://api.lintonbeautynrb.org/betfair/live" in output
+    assert "Not Found" in output
+
+
+def test_reload_script_restarts_the_listening_api_only():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "reload-api.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "def ingest_betfair_live" in script
+    assert "def ingest_betfair_prematch" in script
+    assert "/betfair/live" in script
+    assert "/betfair/prematch" in script
+    assert "arbscanner-api" in script
+    assert "systemctl restart arbscanner-frontend" not in script
+    assert "systemctl start arbscanner-frontend" not in script
+    assert "sport = :8000" in script
 
 
 def test_api_routes_accept_the_same_body(snapshots):

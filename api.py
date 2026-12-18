@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,6 +11,14 @@ from collector import (
 )
 from kenyan.api_router import include_kenyan_routes
 from kenyan.runner import get_runner
+
+_ROOT = Path(__file__).resolve().parent
+
+
+def _load_ingest_env() -> None:
+    """Read tokens from this checkout. A value already in the process wins."""
+    load_dotenv(_ROOT / ".env", override=False)
+    load_dotenv(_ROOT / ".env.local", override=False)
 
 
 app = FastAPI(
@@ -111,6 +122,7 @@ def ingest_betfair_live(body: dict, authorization: str = Header(default="")):
     """Accept Betfair live back prices from the PC collector."""
     from parsers.betfair_exchange.remote_snapshot import IngestRejected, accept_remote_snapshot
 
+    _load_ingest_env()
     try:
         return accept_remote_snapshot("live", body, authorization)
     except IngestRejected as exc:
@@ -122,6 +134,7 @@ def ingest_betfair_prematch(body: dict, authorization: str = Header(default=""))
     """Accept Betfair prematch back prices from the PC collector."""
     from parsers.betfair_exchange.remote_snapshot import IngestRejected, accept_remote_snapshot
 
+    _load_ingest_env()
     try:
         return accept_remote_snapshot("prematch", body, authorization)
     except IngestRejected as exc:
@@ -205,4 +218,10 @@ def _start_kenyan_workers():
     serve. This call is idempotent (KenyanEngineRunner.start() no-ops
     if already started) and touches nothing outside kenyan/*.
     """
+    ingest = sorted(
+        route.path
+        for route in app.routes
+        if getattr(route, "path", "").startswith(("/betfair/", "/onwin/", "/kolay90/"))
+    )
+    print("[API] ingest routes: " + " ".join(ingest), flush=True)
     get_runner().start()

@@ -124,6 +124,7 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
         except requests.RequestException as exc:
             _log(f"Betfair post failed ({type(exc).__name__}); retry {attempt}/3")
         else:
+            detail = " ".join((response.text or "").split())[:180]
             if response.status_code == 200:
                 try:
                     payload = response.json()
@@ -137,7 +138,11 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
                     return True
                 _log(f"VPS kept the previous snapshot ({payload.get('reason')})")
                 return False
-            _log(f"VPS returned HTTP {response.status_code}; retry {attempt}/3")
+            _log(
+                f"VPS returned HTTP {response.status_code} for {url}"
+                + (f" {detail}" if detail else "")
+                + f"; retry {attempt}/3"
+            )
         time.sleep(delay)
         delay *= 2
     return False
