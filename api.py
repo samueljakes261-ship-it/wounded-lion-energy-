@@ -31,6 +31,7 @@ app.add_middleware(
     allow_origins=[
         "https://woundedlionenergy.vercel.app",
         "https://wounded-lion-energy.vercel.app",
+        "https://wounded-lion-energy-jakes-samuels-projects.vercel.app",
         "http://localhost:8080",
         "http://localhost:8081",
         "http://127.0.0.1:8080",
@@ -40,9 +41,13 @@ app.add_middleware(
         "http://localhost:5173",
         "http://localhost:3000",
     ],
-    # Vite moves to 8081/8082/... when 8080 is already taken. Keep
-    # loopback origins working without allowing arbitrary websites.
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)$",
+    # Vite moves to 8081/8082/... when 8080 is already taken. The
+    # production site moved off wounded-lion-energy.vercel.app onto the
+    # jakes-samuels-projects hosts, including each deployment URL.
+    allow_origin_regex=(
+        r"https?://(localhost|127\.0\.0\.1)(:\d+)$"
+        r"|https://wounded-lion-energy(?:-[a-z0-9-]+)?\.vercel\.app$"
+    ),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

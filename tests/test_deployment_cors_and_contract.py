@@ -34,6 +34,10 @@ from models.match import MatchOdds
 
 PRODUCTION_VERCEL_ORIGIN = "https://woundedlionenergy.vercel.app"
 LEGACY_VERCEL_ORIGIN = "https://wounded-lion-energy.vercel.app"
+CURRENT_VERCEL_ORIGIN = "https://wounded-lion-energy-jakes-samuels-projects.vercel.app"
+DEPLOYMENT_VERCEL_ORIGIN = (
+    "https://wounded-lion-energy-g7f8qldxv-jakes-samuels-projects.vercel.app"
+)
 LOCAL_DEV_ORIGINS = [
     "http://localhost:8080",
     "http://localhost:8081",
@@ -60,6 +64,24 @@ def test_cors_allows_the_real_production_vercel_origin(client):
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == PRODUCTION_VERCEL_ORIGIN
+
+
+def test_cors_allows_the_current_vercel_project_origin(client):
+    response = client.get(
+        "/opportunities", headers={"Origin": CURRENT_VERCEL_ORIGIN}
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == CURRENT_VERCEL_ORIGIN
+
+
+def test_cors_allows_a_deployment_url_for_the_same_project(client):
+    response = client.get(
+        "/opportunities", headers={"Origin": DEPLOYMENT_VERCEL_ORIGIN}
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == DEPLOYMENT_VERCEL_ORIGIN
 
 
 def test_cors_allows_the_legacy_hyphenated_vercel_origin(client):
