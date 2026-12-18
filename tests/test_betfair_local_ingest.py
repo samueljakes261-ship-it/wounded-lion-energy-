@@ -95,26 +95,31 @@ def test_missing_and_wrong_tokens_are_refused(snapshots, monkeypatch):
     assert missing.value.status_code == 503
 
 
-def test_stale_live_is_rejected_and_prematch_still_accepts_that_age(snapshots):
+def test_pc_clock_does_not_reject_the_post(snapshots):
     now = snapshots
-    old = now - timedelta(seconds=120)
-    with pytest.raises(IngestRejected) as rejected:
-        accept_remote_snapshot(
-            "live",
-            {"matches": [_row("live", old)]},
-            "Bearer local-test-token",
-            now,
-        )
-    assert rejected.value.reason == "stale"
-    stored = accept_remote_snapshot(
-        "prematch",
-        {"matches": [_row("prematch", old)]},
+    ahead = now + timedelta(seconds=120)
+    behind = now - timedelta(seconds=120)
+    live = accept_remote_snapshot(
+        "live",
+        {"matches": [_row("live", ahead)]},
         "Bearer local-test-token",
         now,
     )
-    assert stored["accepted"] is True
+    prematch = accept_remote_snapshot(
+        "prematch",
+        {"matches": [_row("prematch", behind)]},
+        "Bearer local-test-token",
+        now,
+    )
+    assert live["accepted"] is True
+    assert prematch["accepted"] is True
+    assert live["collected_at"] == live_feed(now)["matches"][0].collected_at.strftime(
+        "%Y-%m-%dT%H:%M:%S.%f"
+    )[:-3] + "Z"
+    assert live_feed(now)["matches"][0].home_odds == 2.1
     assert prematch_feed(now)["matches"][0].home_odds == 2.1
-    assert live_feed(now) is None
+    assert live_feed(now + timedelta(seconds=31)) is None
+    assert prematch_feed(now + timedelta(seconds=31))["matches"][0].home_odds == 2.1
 
 
 def test_an_empty_post_leaves_the_previous_book(snapshots):

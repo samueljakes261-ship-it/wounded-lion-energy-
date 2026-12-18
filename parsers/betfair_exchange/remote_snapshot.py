@@ -83,7 +83,7 @@ def match_to_payload(match: MatchOdds) -> dict:
     }
 
 
-def match_from_payload(row: dict, lane: str, now: datetime) -> MatchOdds:
+def match_from_payload(row: dict, lane: str) -> MatchOdds:
     if not isinstance(row, dict):
         raise IngestRejected(400, "match row is not an object")
     bookmaker = str(row.get("bookmaker") or "").strip().lower()
@@ -99,9 +99,9 @@ def match_from_payload(row: dict, lane: str, now: datetime) -> MatchOdds:
     collected = _parse_time(row.get("collected_at"))
     if start is None or collected is None:
         raise IngestRejected(400, "match timestamps are missing")
-    age = (now - collected).total_seconds()
-    if age < -30 or age > max_age_seconds(lane):
-        raise IngestRejected(409, "stale")
+    # Receipt time is the VPS clock, applied by the caller. The PC clock
+    # is not compared here: a difference of more than 30 seconds was
+    # rejecting every post with HTTP 409 before the engine saw it.
     try:
         home = float(row["home_odds"])
         draw = float(row["draw_odds"])
@@ -164,7 +164,7 @@ def _authorized(header: str) -> bool:
 
 
 def accept_remote_snapshot(lane: str, body: dict, authorization: str, now: datetime | None = None) -> dict:
-    """Store one lane. An empty or stale post leaves the previous book in place."""
+    """Store one lane. An empty post leaves the previous book in place."""
     if lane not in {"live", "prematch"}:
         raise IngestRejected(400, "unknown lane")
     if not isinstance(body, dict):
@@ -175,7 +175,7 @@ def accept_remote_snapshot(lane: str, body: dict, authorization: str, now: datet
     rows = body.get("matches")
     if not isinstance(rows, list) or not rows:
         return {"accepted": False, "reason": "no matches"}
-    parsed = [match_from_payload(row, lane, current_time) for row in rows]
+    parsed = [match_from_payload(row, lane) for row in rows]
     newest = max(match.collected_at for match in parsed)
     stamped = _iso(current_time)
     stored_rows = []
@@ -218,7 +218,7 @@ def load_fresh_matches(lane: str, now: datetime | None = None) -> list[MatchOdds
         if isinstance(row, dict):
             refreshed = dict(row)
             refreshed["collected_at"] = payload.get("collected_at")
-            loaded.append(match_from_payload(refreshed, lane, current_time))
+            loaded.append(match_from_payload(refreshed, lane))
     return loaded or None
 
 
