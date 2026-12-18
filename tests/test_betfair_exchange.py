@@ -324,6 +324,35 @@ def test_restricted_direct_lane_collects_through_chrome(monkeypatch):
     assert status["status"] == "running"
 
 
+def test_prematch_reuses_the_chrome_session_live_recovered(monkeypatch):
+    from parsers.betfair_exchange.fetch import reset_engine_transport
+
+    class Chrome:
+        route = "kolay90-chrome"
+
+        def discover(self, *, in_play_only):
+            return {"ok": in_play_only}
+
+        def prices(self, _market_ids):
+            return []
+
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.chrome_session.shared_chrome_transport",
+        lambda: Chrome(),
+    )
+    reset_engine_transport()
+    live = ExchangeWorker("LIVE", interval=5)
+    prematch = ExchangeWorker("PREMATCH", interval=90)
+    try:
+        assert live._discovery_interval == 15
+        assert prematch._discovery_interval == 270
+        assert live._adopt_chrome() is True
+        assert prematch._transport.route == "kolay90-chrome"
+        assert prematch._transport.discover(in_play_only=False) == {"ok": False}
+    finally:
+        reset_engine_transport()
+
+
 def test_restricted_page_reports_http_403():
     class Response:
         status_code = 403

@@ -1,8 +1,9 @@
-"""One live poll and one prematch discovery poll.
+"""One live poll and one prematch poll.
 
-A failed sport or group is recorded and skipped. It does not discard
-results that already decrypted. Prematch uses gettournamentsbygroupid.
-That response lists tournaments; it does not contain odds.
+Both lanes request the sports list, then the event board for each
+sport that has fixtures. A failed sport is recorded and skipped. It
+does not discard a sport that already decrypted. The prematch lane
+uses the `/prematch/` paths and keeps not-started fixtures.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from parsers.grandpasha.catalogue import (
     CatalogueError,
     live_sport_ids,
     parse_sports,
-    parse_tournaments,
+    prematch_sport_ids,
 )
 from parsers.grandpasha.decryptor import DecryptError
 from parsers.grandpasha.parser import ParseError, parse_events
@@ -24,7 +25,7 @@ from parsers.grandpasha.urls import (
     live_events_url,
     live_sports_url,
     prematch_events_url,
-    tournaments_by_group_url,
+    prematch_sports_url,
 )
 
 
@@ -66,21 +67,6 @@ class LiveCycle:
     championship_count: int = 0
 
 
-@dataclass
-class GroupResult:
-    group_id: int
-    ok: bool
-    tournaments: list = field(default_factory=list)
-    error: str | None = None
-
-
-@dataclass
-class PrematchCycle:
-    groups: list[GroupResult]
-    tournaments: list = field(default_factory=list)
-    polls: list[SportPoll] = field(default_factory=list)
-
-
 def decode_body(body: str, decryptor) -> object:
     text = (body or "").lstrip()
     if not text or text[0] == "<":
@@ -102,10 +88,46 @@ def decode_body(body: str, decryptor) -> object:
 
 
 def run_live_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> LiveCycle:
+    return _sport_cycle(
+        "LIVE",
+        transport,
+        decryptor,
+        sport_ids,
+        live_sports_url(),
+        live_events_url,
+        "live",
+        live_sport_ids,
+    )
+
+
+def run_prematch_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> LiveCycle:
+    """Same poll as live. The paths are `/prematch/` and the feed keeps not-started fixtures."""
+    return _sport_cycle(
+        "PREMATCH",
+        transport,
+        decryptor,
+        sport_ids,
+        prematch_sports_url(),
+        prematch_events_url,
+        "prematch",
+        prematch_sport_ids,
+    )
+
+
+def _sport_cycle(
+    lane: str,
+    transport,
+    decryptor,
+    sport_ids: list[int] | None,
+    sports_url: str,
+    events_url,
+    feed: str,
+    choose_ids,
+) -> LiveCycle:
     known = list(sport_ids or [1])
-    log("LIVE", f"poll start endpoint={describe_url(live_sports_url())}")
-    sports_result = _one(transport, live_sports_url())
-    _log_http("LIVE", sports_result)
+    log(lane, f"poll start endpoint={describe_url(sports_url)}")
+    sports_result = _one(transport, sports_url)
+    _log_http(lane, sports_result)
     sports_ok = False
     sport_count = 0
     championship_count = 0
@@ -114,23 +136,23 @@ def run_live_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> 
         sports_ok = True
         sport_count = len(sports)
         championship_count = sum(len(sport["championships"]) for sport in sports)
-        known = live_sport_ids(sports)
+        known = choose_ids(sports)
         log(
-            "LIVE",
+            lane,
             f"sports={sport_count} championships_in_sports_list={championship_count} "
-            f"in_play_sports={','.join(str(item) for item in known)} decrypt=ok parse=ok",
+            f"sports_to_poll={','.join(str(item) for item in known)} decrypt=ok parse=ok",
         )
     except (DecodeError, CatalogueError, TypeError, ValueError) as exc:
-        log("LIVE", f"sports decrypt/parse failed ({exc}); using sport ids {known}")
+        log(lane, f"sports decrypt/parse failed ({exc}); using sport ids {known}")
 
-    urls = [live_events_url(sport_id) for sport_id in known]
-    log("LIVE", f"poll start events sports={','.join(str(item) for item in known)} requests={len(urls)}")
+    urls = [events_url(sport_id) for sport_id in known]
+    log(lane, f"poll start events sports={','.join(str(item) for item in known)} requests={len(urls)}")
     fetched = {item.url: item for item in transport.get_many(urls)}
     polls = []
     for sport_id, url in zip(known, urls):
         result = fetched.get(url) or FetchResult(url=url, error="missing response")
-        _log_http("LIVE", result, suffix=f"sport={sport_id}")
-        polls.append(_poll_events("LIVE", sport_id, result, decryptor, "live"))
+        _log_http(lane, result, suffix=f"sport={sport_id}")
+        polls.append(_poll_events(lane, sport_id, result, decryptor, feed))
     return LiveCycle(
         sports_ok=sports_ok,
         sport_ids=known,
@@ -138,93 +160,6 @@ def run_live_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> 
         sport_count=sport_count,
         championship_count=championship_count,
     )
-
-
-def run_prematch_cycle(transport, decryptor, group_ids: list[int]) -> PrematchCycle:
-    """Fetch each captured group once. The transport batches the requests."""
-    ids = []
-    for group_id in group_ids:
-        number = int(group_id)
-        if number not in ids:
-            ids.append(number)
-    urls = [tournaments_by_group_url(group_id) for group_id in ids]
-    log(
-        "PREMATCH",
-        f"poll start groups={','.join(str(group_id) for group_id in ids)} "
-        f"requests={len(urls)} endpoint={describe_url(urls[0]) if urls else 'none'}",
-    )
-    fetched = list(transport.get_many(urls))
-    if len(fetched) < len(urls):
-        fetched.extend(
-            FetchResult(url=url, error="missing response")
-            for url in urls[len(fetched):]
-        )
-    groups = []
-    tournaments = []
-    seen = set()
-    for group_id, result in zip(ids, fetched):
-        _log_http("PREMATCH", result, suffix=f"group={group_id}")
-        if result.error or result.status != 200 or not result.body:
-            reason = result.error or f"HTTP {result.status}"
-            log("PREMATCH", f"group={group_id} decrypt=skipped parse=skipped reason={reason}")
-            groups.append(GroupResult(group_id=group_id, ok=False, error=reason))
-            continue
-        try:
-            decoded = decode_body(result.body, decryptor)
-            parsed = parse_tournaments(decoded)
-        except (DecodeError, CatalogueError, TypeError, ValueError) as exc:
-            log("PREMATCH", f"group={group_id} decrypt/parse failed ({exc})")
-            groups.append(GroupResult(group_id=group_id, ok=False, error=str(exc)))
-            continue
-        fresh = []
-        for row in parsed:
-            if row["tournament_id"] in seen:
-                continue
-            seen.add(row["tournament_id"])
-            fresh.append(row)
-            tournaments.append(row)
-        log(
-            "PREMATCH",
-            f"group={group_id} decrypt=ok parse=ok tournaments={len(parsed)} "
-            f"new={len(fresh)}",
-        )
-        groups.append(GroupResult(group_id=group_id, ok=True, tournaments=parsed))
-    log("PREMATCH", f"catalogue tournaments={len(tournaments)} groups={len(groups)}")
-    polls = _prematch_events(transport, decryptor, tournaments) if any(group.ok for group in groups) else []
-    return PrematchCycle(groups=groups, tournaments=tournaments, polls=polls)
-
-
-def _prematch_events(transport, decryptor, tournaments: list[dict]) -> list[SportPoll]:
-    """Prices for tournaments the catalogue says still have fixtures."""
-    targets = []
-    for row in tournaments:
-        try:
-            count = int(row.get("events") or 0)
-            tournament_id = int(row["tournament_id"])
-        except (TypeError, ValueError, KeyError):
-            continue
-        sport_id = row.get("sport_id")
-        try:
-            sport_id = 1 if sport_id is None else int(sport_id)
-        except (TypeError, ValueError):
-            continue
-        if count <= 0 or sport_id != 1:
-            continue
-        targets.append((tournament_id, sport_id))
-    if not targets:
-        log("PREMATCH", "no football tournaments with events")
-        return []
-    urls = [prematch_events_url(tournament_id, sport_id) for tournament_id, sport_id in targets]
-    log("PREMATCH", f"poll start events tournaments={len(urls)}")
-    fetched = {item.url: item for item in transport.get_many(urls)}
-    polls = []
-    for (tournament_id, _sport_id), url in zip(targets, urls):
-        result = fetched.get(url) or FetchResult(url=url, error="missing response")
-        _log_http("PREMATCH", result, suffix=f"champ={tournament_id}")
-        poll = _poll_events("PREMATCH", tournament_id, result, decryptor, "prematch")
-        poll.key = ("champ", tournament_id)
-        polls.append(poll)
-    return polls
 
 
 def _event_list(decoded):

@@ -104,14 +104,22 @@ class ExchangeWorker:
     def __init__(self, lane: str, transport=None, interval: float | None = None, discovery_interval: float | None = None):
         self.lane = lane
         self.in_play = lane == "LIVE"
-        self._transport = transport or ExchangeTransport()
+        from parsers.betfair_exchange.fetch import engine_transport
+
+        self._shared = transport is None
+        self._transport = transport if transport is not None else engine_transport()
         self._book = ExchangeBook()
         self._interval = (
             LIVE_INTERVAL_SECONDS if self.in_play else PREMATCH_INTERVAL_SECONDS
         ) if interval is None else interval
-        self._discovery_interval = (
-            LIVE_DISCOVERY_SECONDS if self.in_play else self._interval
-        ) if discovery_interval is None else discovery_interval
+        # Live rediscovers every third price poll. Prematch uses that
+        # same ratio. The poll interval is the only cadence that differs.
+        if discovery_interval is None:
+            self._discovery_interval = self._interval * (
+                LIVE_DISCOVERY_SECONDS / LIVE_INTERVAL_SECONDS
+            )
+        else:
+            self._discovery_interval = discovery_interval
         self._discovered_at = 0.0
         self._chrome_attempted = False
         self._status = {
@@ -204,7 +212,10 @@ class ExchangeWorker:
             return False
         if transport is None:
             return False
-        self._transport = transport
+        if self._shared and hasattr(self._transport, "replace"):
+            self._transport.replace(transport)
+        else:
+            self._transport = transport
         return True
 
     def _discover(self) -> None:

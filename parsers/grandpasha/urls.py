@@ -1,8 +1,7 @@
 """GrandPasha request URLs.
 
-Live sports and live events use the captured paths. Prematch tournament
-discovery uses the captured gettournamentsbygroupid request. Prematch
-prices use geteventslistwithstaketypes with that tournament id as champId.
+Live and prematch use the same sports and event requests. Only the
+path prefix differs: `/live/` or `/prematch/`.
 """
 
 from __future__ import annotations
@@ -53,15 +52,17 @@ def live_events_url(sport_id: int) -> str:
     return f"{_root()}/live/geteventslistwithstaketypes?{_event_query(sport_id)}"
 
 
-def prematch_events_url(championship_id: int, sport_id: int = 1) -> str:
-    """Prematch board for one tournament.
+def prematch_sports_url() -> str:
+    """Same sports query as live, on the prematch path."""
+    return live_sports_url().replace("/live/sports?", "/prematch/sports?", 1)
 
-    The navigation catalogue stores that tournament id as `champ`. The
-    live request is the same stake list without this parameter.
-    """
-    return (
-        f"{_root()}/prematch/geteventslistwithstaketypes?"
-        f"{_event_query(sport_id, extra=[('champId', str(int(championship_id)))])}"
+
+def prematch_events_url(sport_id: int) -> str:
+    """Same event query as live, on the prematch path."""
+    return live_events_url(sport_id).replace(
+        "/live/geteventslistwithstaketypes?",
+        "/prematch/geteventslistwithstaketypes?",
+        1,
     )
 
 

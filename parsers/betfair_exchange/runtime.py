@@ -40,8 +40,10 @@ def stop_lanes() -> None:
         _prematch.stop()
         _prematch = None
     from parsers.betfair_exchange.chrome_session import stop_shared_chrome
+    from parsers.betfair_exchange.fetch import reset_engine_transport
 
     stop_shared_chrome()
+    reset_engine_transport()
 
 
 def live_quotes():

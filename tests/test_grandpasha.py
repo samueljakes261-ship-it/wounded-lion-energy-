@@ -12,7 +12,12 @@ import pytest
 
 from engine.match_finder import MatchFinder
 from models.match import MatchOdds
-from parsers.grandpasha.catalogue import championship_ids, load_navigation, parse_sports
+from parsers.grandpasha.catalogue import (
+    championship_ids,
+    load_navigation,
+    parse_sports,
+    parse_tournaments,
+)
 from parsers.grandpasha.cycle import (
     DecodeError,
     FetchResult,
@@ -203,25 +208,12 @@ def test_group_2348_decrypts_to_eight_tournaments(decryptor):
     assert bundesliga["SportId"] == 1
     assert bundesliga["EventsCount"] == 19
     assert "F" not in bundesliga
-    transport = MapTransport({"groupId=2348": body, "groupId=9999": FetchResult(url="", status=500, error="HTTP 500")})
-    cycle = run_prematch_cycle(transport, decryptor, [2348, 2348, 9999])
-    by_group = {group.group_id: group for group in cycle.groups}
-    assert by_group[2348].ok is True
-    assert len(by_group[2348].tournaments) == 8
-    assert by_group[9999].ok is False
-    assert len(cycle.tournaments) == 8
-    assert transport.calls.count(next(url for url in transport.calls if "groupId=2348" in url)) == 1
-    worker = GrandpashaPrematchWorker(transport=transport, decryptor=decryptor, groups=[2348, 9999], interval=999)
-    worker._cycle()
-    assert len(worker.catalogue()) == 8
-    worker._groups = [9999]
-    worker._cycle()
-    assert len(worker.catalogue()) == 8
-    assert worker.get_matches() == []
+    parsed = parse_tournaments(rows)
+    assert len(parsed) == 8
+    assert parsed[0]["events"] >= 0
 
 
-def test_prematch_cycle_publishes_tournament_prices_and_keeps_a_failed_one(decryptor):
-    tournaments = (FIXTURES / "tournaments_group_2348.json").read_text(encoding="utf-8")
+def test_prematch_poll_matches_live_and_keeps_a_failed_sport(decryptor, sports_body):
     coming = {
         "Id": 501,
         "N": "Alpha United - Beta FC",
@@ -254,28 +246,29 @@ def test_prematch_cycle_publishes_tournament_prices_and_keeps_a_failed_one(decry
     body = json.dumps([coming, started])
     transport = MapTransport(
         {
-            "groupId=2348": tournaments,
-            "champId=4261": body,
+            "/prematch/sports?": sports_body,
+            "/prematch/geteventslistwithstaketypes?": body,
         }
     )
-    cycle = run_prematch_cycle(transport, decryptor, [2348])
-    assert any(poll.ok and poll.key == ("champ", 4261) for poll in cycle.polls)
-    priced = [
-        match
-        for poll in cycle.polls
-        if poll.ok
-        for match in poll.matches
-        if match.market == "1X2"
-    ]
+    cycle = run_prematch_cycle(transport, decryptor, [1])
+    assert cycle.sports_ok is True
+    assert 1 in cycle.sport_ids
+    assert any("/prematch/sports?" in url for url in transport.calls)
+    assert any("/prematch/geteventslistwithstaketypes?" in url for url in transport.calls)
+    assert not any("groupId=" in url or "champId=" in url for url in transport.calls)
+    football = next(poll for poll in cycle.polls if poll.sport_id == 1)
+    assert football.ok is True
+    assert football.key == ("sport", 1)
+    priced = [match for match in football.matches if match.market == "1X2"]
     assert [(row.home_team, row.home_odds, row.feed_type) for row in priced] == [
         ("Alpha United", 2.1, "prematch")
     ]
-    worker = GrandpashaPrematchWorker(
-        transport=transport, decryptor=decryptor, groups=[2348], interval=999
-    )
+    worker = GrandpashaPrematchWorker(transport=transport, decryptor=decryptor, interval=999)
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
-    transport.mapping["champId=4261"] = FetchResult(url="", status=500, error="HTTP 500")
+    transport.mapping["/prematch/geteventslistwithstaketypes?"] = FetchResult(
+        url="", status=500, error="HTTP 500"
+    )
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
 
@@ -336,9 +329,7 @@ def test_delayed_prematch_requests_do_not_stall_live_polls(capsys):
             window["end"] = time.monotonic()
             return [FetchResult(url=url, status=503, error="HTTP 503") for url in urls]
 
-    prematch = GrandpashaPrematchWorker(
-        transport=SlowPrematch(), groups=[2348, 4484], interval=30
-    )
+    prematch = GrandpashaPrematchWorker(transport=SlowPrematch(), interval=30)
     live = GrandpashaLiveWorker(transport=LiveTransport(), interval=0.05)
     prematch.start()
     live.start()
