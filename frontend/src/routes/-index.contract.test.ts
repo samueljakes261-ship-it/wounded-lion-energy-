@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 const SOURCE = readFileSync(fileURLToPath(new URL("./index.tsx", import.meta.url)), "utf-8")
+const I18N = readFileSync(fileURLToPath(new URL("../lib/i18n.ts", import.meta.url)), "utf-8")
 
 describe("dashboard data-fetching contract (frontend/src/routes/index.tsx)", () => {
   it("resolves the backend URL via the shared, tested resolveApiConfig helper", () => {
@@ -19,8 +20,8 @@ describe("dashboard data-fetching contract (frontend/src/routes/index.tsx)", () 
   })
 
   it("fetches opportunities from API_URL (with mode) and status from STATUS_URL", () => {
-    expect(SOURCE).toMatch(/fetch\(`\$\{API_URL\}\?mode=\$\{mode\}`/)
-    expect(SOURCE).toMatch(/fetch\(STATUS_URL/)
+    expect(SOURCE).toMatch(/fetchScanner\(`\$\{API_URL\}\?mode=\$\{mode\}`\)/)
+    expect(SOURCE).toMatch(/fetchScanner\(STATUS_URL/)
   })
 
   it("does not hardcode any production/tunnel backend URL", () => {
@@ -47,6 +48,14 @@ describe("dashboard data-fetching contract (frontend/src/routes/index.tsx)", () 
 
   it("logs opportunity-fetch failures to the console for diagnosis", () => {
     expect(SOURCE).toMatch(/console\.error\(`\[ArbScanner\] opportunities fetch failed/)
+  })
+
+  it("shows loading without bookmaker names", () => {
+    expect(SOURCE).toMatch(/t\(lang, "scanning"\)/)
+    expect(SOURCE).not.toMatch(/scanningHint/)
+    expect(I18N).toMatch(/scanning: "Loading"/)
+    expect(I18N).toMatch(/scanning: "Yükleniyor"/)
+    expect(I18N).not.toMatch(/BetKanyon • Orbit/)
   })
 
   it("warns loudly (without secrets) when a production build has no VITE_API_URL configured", () => {

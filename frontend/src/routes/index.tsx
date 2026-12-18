@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createFileRoute } from "@tanstack/react-router"
-import { resolveApiConfig } from "@/lib/api-config"
+import { fetchScanner, resolveApiConfig } from "@/lib/api-config"
 import { t, type FeedMode, type Lang } from "@/lib/i18n"
 import {
   bookmakersFromOpportunities,
@@ -158,9 +158,13 @@ type CollectorStatusResponse = {
 // does NOT fall back to any production/tunnel URL: a stale hardcoded
 // URL here previously left the deployed frontend silently depending
 // on a personal ngrok tunnel that could go offline at any time.
-const { apiUrl: API_URL, statusUrl: STATUS_URL, usedLocalDevFallback } = resolveApiConfig({
-  VITE_API_URL: import.meta.env.VITE_API_URL,
-})
+const pageHost = typeof window === "undefined" ? undefined : window.location.hostname
+const { apiUrl: API_URL, statusUrl: STATUS_URL, usedLocalDevFallback } = resolveApiConfig(
+  {
+    VITE_API_URL: import.meta.env.VITE_API_URL,
+  },
+  pageHost
+)
 
 if (import.meta.env.PROD && usedLocalDevFallback) {
   // Loud, dev-console-only warning (no secrets) -- surfaces
@@ -610,7 +614,7 @@ function Dashboard() {
 
   const loadCollectorStatus = async () => {
     try {
-      const response = await fetch(STATUS_URL, {})
+      const response = await fetchScanner(STATUS_URL, {})
       if (!response.ok) {
         // Supplementary UI -- never blocks/clears opportunities -- but
         // still worth a console trace (no secrets) so a misconfigured
@@ -635,7 +639,7 @@ function Dashboard() {
     try {
       setLoading(true)
 
-      const response = await fetch(`${API_URL}?mode=${mode}`)
+      const response = await fetchScanner(`${API_URL}?mode=${mode}`)
 
       if (!response.ok) {
         throw new Error(
@@ -907,9 +911,6 @@ function Dashboard() {
             <CardContent className="py-12 text-center">
               <RefreshCw className="w-8 h-8 mx-auto mb-4 animate-spin text-cyan-400" />
               <div className="text-lg font-semibold">{t(lang, "scanning")}</div>
-              <div className="text-slate-400 mt-2">
-                {t(lang, "scanningHint")}
-              </div>
             </CardContent>
           </Card>
         ) : error && opportunities.length === 0 ? (
