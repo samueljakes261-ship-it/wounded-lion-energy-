@@ -43,40 +43,40 @@
 :root {
   --radius: 0.75rem;
 
-  /* Near-black graphite trading terminal */
-  --background: oklch(0.16 0.02 260);
-  --foreground: oklch(0.985 0 0);
+  /* Solid black with blue type */
+  --background: #000000;
+  --foreground: #8eb6ff;
 
-  --panel: oklch(0.205 0.022 260);
-  --panel-elevated: oklch(0.235 0.024 260);
+  --panel: #05070d;
+  --panel-elevated: #0a0e16;
 
-  --card: oklch(0.205 0.022 260);
-  --card-foreground: oklch(0.985 0 0);
+  --card: #05070d;
+  --card-foreground: #8eb6ff;
 
-  --popover: oklch(0.205 0.022 260);
-  --popover-foreground: oklch(0.985 0 0);
+  --popover: #05070d;
+  --popover-foreground: #8eb6ff;
 
-  --primary: oklch(0.74 0.16 165); /* emerald */
-  --primary-foreground: oklch(0.14 0.03 160);
+  --primary: #3b82f6;
+  --primary-foreground: #041018;
 
-  --secondary: oklch(0.28 0.025 260);
-  --secondary-foreground: oklch(0.985 0 0);
+  --secondary: #0c121c;
+  --secondary-foreground: #8eb6ff;
 
-  --muted: oklch(0.26 0.02 260);
-  --muted-foreground: oklch(0.7 0.02 260);
+  --muted: #0c121c;
+  --muted-foreground: #6d94d4;
 
-  --accent: oklch(0.78 0.13 200); /* cyan */
-  --accent-foreground: oklch(0.14 0.03 200);
-  --cyan-accent: oklch(0.78 0.13 200);
+  --accent: #1e3a8a;
+  --accent-foreground: #dbeafe;
+  --cyan-accent: #60a5fa;
 
   --destructive: oklch(0.65 0.24 25);
   --destructive-foreground: oklch(0.985 0 0);
   --danger: oklch(0.65 0.24 25);
   --warn: oklch(0.78 0.16 75);
 
-  --border: oklch(1 0 0 / 0.08);
-  --input: oklch(1 0 0 / 0.06);
-  --ring: oklch(0.74 0.16 165);
+  --border: rgba(59, 130, 246, 0.28);
+  --input: rgba(59, 130, 246, 0.22);
+  --ring: #3b82f6;
 
   --profit: oklch(0.76 0.18 155);
   --profit-foreground: oklch(0.14 0.03 160);
@@ -90,7 +90,7 @@
 
   html,
   body {
-    background-color: var(--color-background);
+    background-color: #000000;
     color: var(--color-foreground);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
@@ -150,6 +150,133 @@
 @keyframes drawer-in {
   from { transform: translateX(100%); }
   to { transform: translateX(0); }
+}
+
+@property --wle-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.wle-card {
+  position: relative;
+  background: #05070d;
+  color: #8eb6ff;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  box-shadow: none;
+}
+
+.wle-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--wle-angle),
+    rgba(37, 99, 235, 0.05) 0deg,
+    rgba(37, 99, 235, 0.05) 250deg,
+    rgba(147, 197, 253, 0.95) 308deg,
+    rgba(37, 99, 235, 0.05) 348deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: wle-border 8s linear infinite;
+  pointer-events: none;
+}
+
+.wle-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.wle-card .text-slate-100:not([class*="border-"]),
+.wle-card .text-slate-200:not([class*="border-"]),
+.wle-card .text-slate-300:not([class*="border-"]),
+.wle-card .text-slate-400:not([class*="border-"]),
+.wle-card .text-slate-500:not([class*="border-"]),
+.wle-card .text-cyan-300:not([class*="border-"]),
+.wle-card .text-cyan-400:not([class*="border-"]) {
+  color: #8eb6ff;
+}
+
+.wle-card .bg-slate-800,
+.wle-card .bg-slate-900,
+.wle-card .bg-slate-950 {
+  background-color: #070b12;
+}
+
+.wle-card .border-slate-700,
+.wle-card .border-slate-800,
+.wle-card .border-cyan-700\/60 {
+  border-color: rgba(59, 130, 246, 0.28);
+}
+
+.wle-quiet-toggles {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.wle-quiet-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(147, 197, 253, 0.22);
+  cursor: pointer;
+}
+
+.wle-quiet-toggle:hover,
+.wle-quiet-toggle:focus-visible {
+  color: rgba(147, 197, 253, 0.72);
+}
+
+.wle-quiet-toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
+.wle-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms ease;
+}
+
+.wle-collapse.is-open {
+  grid-template-rows: 1fr;
+}
+
+.wle-collapse > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes wle-border {
+  to {
+    --wle-angle: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wle-card::after {
+    animation: none;
+  }
+
+  .wle-collapse {
+    transition: none;
+  }
 }
 
 .animate-pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }

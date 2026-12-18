@@ -1,0 +1,210 @@
+"""Collect Betfair football odds on this PC and POST them to the VPS.
+
+The browser session, proxy, and application key stay on this machine.
+The VPS receives MatchOdds fields only, on the same bearer-token posts
+the other local collectors use.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import requests
+from dotenv import load_dotenv
+
+from parsers.betfair_exchange.chrome_session import ChromeBridge
+from parsers.betfair_exchange.constants import route_name
+from parsers.betfair_exchange.remote_snapshot import match_to_payload
+from parsers.betfair_exchange.worker import ExchangeWorker
+
+ROOT = Path(__file__).resolve().parents[2]
+API_HOST = "api.lintonbeautynrb.org"
+DEFAULT_LIVE_URL = f"https://{API_HOST}/betfair/live"
+PID_NAME = "betfair_exchange_local.pid"
+
+
+def _log(message: str) -> None:
+    print(f"[BETFAIR LOCAL] {message}", flush=True)
+
+
+def _pid_path() -> Path:
+    return ROOT / "runtime" / PID_NAME
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def already_running() -> bool:
+    path = _pid_path()
+    if not path.exists():
+        return False
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip() or "0")
+    except ValueError:
+        return False
+    if pid == os.getpid():
+        return False
+    return _process_alive(pid)
+
+
+def _claim_pid() -> None:
+    path = _pid_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()), encoding="utf-8")
+
+
+def _host_is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _public_url(raw: str, default_path: str) -> str:
+    parts = urlsplit(raw.strip())
+    host = parts.hostname or ""
+    if not _host_is_ip(host):
+        return raw.strip()
+    path = parts.path or default_path
+    _log(
+        "Ingest URL is an IP address. Its certificate belongs to "
+        f"{API_HOST}, so the post goes there."
+    )
+    return urlunsplit(("https", API_HOST, path, "", ""))
+
+
+def live_ingest_url() -> str:
+    raw = (os.environ.get("BETFAIR_EXCHANGE_INGEST_URL") or DEFAULT_LIVE_URL).strip()
+    return _public_url(raw, "/betfair/live")
+
+
+def prematch_ingest_url() -> str:
+    raw = (os.environ.get("BETFAIR_EXCHANGE_PREMATCH_INGEST_URL") or "").strip()
+    if raw:
+        return _public_url(raw, "/betfair/prematch")
+    parts = urlsplit(live_ingest_url())
+    return urlunsplit((parts.scheme or "https", parts.netloc, "/betfair/prematch", "", ""))
+
+
+def transmit(matches, url: str, status: dict | None = None) -> bool:
+    """POST the current back prices. Returns True when the VPS accepts them."""
+    token = (os.environ.get("BETFAIR_EXCHANGE_INGEST_TOKEN") or "").strip()
+    if not url or not token:
+        _log("BETFAIR_EXCHANGE_INGEST_TOKEN is required")
+        return False
+    rows = list(matches or [])
+    if not rows:
+        return False
+    card = status or {}
+    body = {
+        "matches": [match_to_payload(match) for match in rows],
+        "delayed": bool(card.get("delayed")),
+        "virtual": bool(card.get("virtual")),
+        "notice": card.get("notice"),
+        "route": card.get("route") if card.get("route") in {"direct", "proxy"} else route_name(),
+        "last_match_time": card.get("last_match_time"),
+    }
+    headers = {"Authorization": f"Bearer {token}"}
+    delay = 2.0
+    for attempt in range(1, 4):
+        try:
+            response = requests.post(url, json=body, headers=headers, timeout=20)
+        except requests.RequestException as exc:
+            _log(f"Betfair post failed ({type(exc).__name__}); retry {attempt}/3")
+        else:
+            detail = " ".join((response.text or "").split())[:180]
+            if response.status_code == 200:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = {}
+                if payload.get("accepted") is True:
+                    _log(
+                        f"VPS accepted {payload.get('count')} odds "
+                        f"collected_at={payload.get('collected_at')}"
+                    )
+                    return True
+                _log(f"VPS kept the previous snapshot ({payload.get('reason')})")
+                return False
+            _log(
+                f"VPS returned HTTP {response.status_code} for {url}"
+                + (f" {detail}" if detail else "")
+                + f"; retry {attempt}/3"
+            )
+        time.sleep(delay)
+        delay *= 2
+    return False
+
+
+def _sleep_remaining(started: float, wait: float) -> None:
+    remaining = wait - (time.monotonic() - started)
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def _interval(name: str, default: str) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError:
+        value = float(default)
+    return value if value > 0 else float(default)
+
+
+def main() -> int:
+    load_dotenv(ROOT / ".env", override=True)
+    load_dotenv(ROOT / ".env.local", override=True)
+    if already_running():
+        _log("Collector is already running. Leave that window open.")
+        return 0
+    _claim_pid()
+    from parsers.kolay90_prematch.cdp import cdp_url
+    from parsers.kolay90_prematch.local_collector import ensure_local_chrome
+
+    ensure_local_chrome()
+    _log(f"Using Kolay90 Chrome at {cdp_url()}")
+    bridge = ChromeBridge()
+    try:
+        bridge.start()
+    except Exception as exc:
+        _log(f"Kolay90 Chrome did not attach ({exc})")
+        return 1
+    transport = bridge.transport()
+    live = ExchangeWorker("LIVE", transport=transport)
+    prematch = ExchangeWorker("PREMATCH", transport=transport)
+    live.start()
+    prematch.start()
+    live_every = _interval("BETFAIR_EXCHANGE_LOCAL_LIVE_SECONDS", "5")
+    prematch_every = _interval("BETFAIR_EXCHANGE_LOCAL_PREMATCH_SECONDS", "90")
+    _log(
+        f"Posting live every {live_every:.0f}s and prematch every {prematch_every:.0f}s "
+        f"via {transport.route} to {live_ingest_url()}"
+    )
+    next_prematch = 0.0
+    try:
+        while True:
+            started = time.monotonic()
+            transmit(live.get_matches(), live_ingest_url(), live.get_status())
+            if time.time() >= next_prematch:
+                transmit(prematch.get_matches(), prematch_ingest_url(), prematch.get_status())
+                next_prematch = time.time() + prematch_every
+            _sleep_remaining(started, live_every)
+    finally:
+        live.stop()
+        prematch.stop()
+        bridge.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

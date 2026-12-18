@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest"
-import { LOCAL_DEV_FALLBACK_API_URL, resolveApiConfig } from "./api-config"
+import { describe, expect, it, vi } from "vitest"
+import {
+  LOCAL_DEV_FALLBACK_API_URL,
+  PUBLIC_API_ORIGIN,
+  fetchScanner,
+  publicScannerUrl,
+  resolveApiConfig,
+} from "./api-config"
 
 describe("resolveApiConfig", () => {
   it("uses VITE_API_URL for local development configuration", () => {
@@ -64,5 +70,54 @@ describe("resolveApiConfig", () => {
       resolveApiConfig({ VITE_API_URL: "https://real-backend.example.com" })
         .usedLocalDevFallback
     ).toBe(false)
+  })
+
+  it("sends a public page to the scanner when the build still points at loopback", () => {
+    const missing = resolveApiConfig({}, "woundedlionenergy.vercel.app")
+    const loopback = resolveApiConfig(
+      { VITE_API_URL: "http://127.0.0.1:8000" },
+      "woundedlionenergy.vercel.app"
+    )
+
+    expect(missing.apiUrl).toBe(`${PUBLIC_API_ORIGIN}/opportunities`)
+    expect(missing.statusUrl).toBe(`${PUBLIC_API_ORIGIN}/status`)
+    expect(missing.usedLocalDevFallback).toBe(false)
+    expect(loopback.apiUrl).toBe(`${PUBLIC_API_ORIGIN}/opportunities`)
+    expect(loopback.statusUrl).toBe(`${PUBLIC_API_ORIGIN}/status`)
+  })
+
+  it("keeps an explicit local API when the page is opened on this machine", () => {
+    const config = resolveApiConfig(
+      { VITE_API_URL: "http://127.0.0.1:8000" },
+      "localhost"
+    )
+
+    expect(config.apiUrl).toBe("http://127.0.0.1:8000/opportunities")
+    expect(config.statusUrl).toBe("http://127.0.0.1:8000/status")
+  })
+
+  it("rewrites only the loopback origin when the local API cannot be reached", () => {
+    expect(publicScannerUrl("http://127.0.0.1:8000/opportunities?mode=live")).toBe(
+      `${PUBLIC_API_ORIGIN}/opportunities?mode=live`
+    )
+    expect(publicScannerUrl("http://localhost:8000/status")).toBe(
+      `${PUBLIC_API_ORIGIN}/status`
+    )
+  })
+
+  it("uses the scanner after a loopback fetch fails", async () => {
+    const local = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"))
+    const remote = vi.fn().mockResolvedValue(new Response("[]"))
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => (url.startsWith("http://127.0.0.1") ? local() : remote()))
+    )
+
+    const response = await fetchScanner("http://127.0.0.1:8000/opportunities?mode=live")
+
+    expect(response.ok).toBe(true)
+    expect(local).toHaveBeenCalledOnce()
+    expect(remote).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
   })
 })

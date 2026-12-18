@@ -71,6 +71,18 @@ def _build_frame_and_catalogue():
     return message, catalogue
 
 
+def test_string_selection_ids_match_integer_catalogue_ids():
+    message, catalogue = _build_frame_and_catalogue()
+    for runner in message["rc"]:
+        runner["id"] = str(runner["id"])
+
+    market = OrbitParser.parse(message, catalogue)
+    match = OrbitAdapter.to_match_odds(market, side="BACK")
+
+    assert match is not None
+    assert match.home_odds == 2.26
+
+
 def test_real_frame_back_prices_use_index_zero_not_catb_first_element():
     message, catalogue = _build_frame_and_catalogue()
 

@@ -77,20 +77,22 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "WOUNDED LION ENERGY" },
+      { title: "arbitrage app" },
       { name: "description", content: "Institutional-grade sports arbitrage trading terminal. Live sure-bet scanning across major exchanges with sub-second latency, stake calculators, and one-click execution." },
       { name: "author", content: "ArbScanner" },
-      { property: "og:title", content: "WOUNDED LION ENERGY" },
+      { property: "og:title", content: "arbitrage app" },
       { property: "og:description", content: "Institutional-grade sports arbitrage trading terminal. Live sure-bet scanning across major exchanges with sub-second latency, stake calculators, and one-click execution." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:site", content: "@ArbScanner" },
-      { name: "twitter:title", content: "WOUNDED LION ENERGY" },
+      { name: "twitter:title", content: "arbitrage app" },
       { name: "twitter:description", content: "Institutional-grade sports arbitrage trading terminal. Live sure-bet scanning across major exchanges with sub-second latency, stake calculators, and one-click execution." },
       { property: "og:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/f2ae18f7-be1d-4ee1-8c26-23982aa273c7/id-preview-b98e19ce--e29fba9d-a68f-4269-9306-ec43ad8fe5e3.lovable.app-1784388321671.png" },
       { name: "twitter:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/f2ae18f7-be1d-4ee1-8c26-23982aa273c7/id-preview-b98e19ce--e29fba9d-a68f-4269-9306-ec43ad8fe5e3.lovable.app-1784388321671.png" },
     ],
     links: [
+      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/favicon.png" },
       { rel: "stylesheet", href: appCss },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
@@ -117,11 +119,31 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+// Single, minimal, always-present entry point into the isolated Kenyan
+// Bookmakers section (see frontend/src/routes/kenyan.tsx). This is the
+// ONLY change made to the existing Turkish/client-facing layout for
+// this feature -- it does not alter any existing page's content,
+// styling, or behavior otherwise.
+function KenyanNavLink() {
+  return (
+    <div className="flex justify-end bg-black px-4 py-1.5">
+      <Link
+        to="/kenyan"
+        aria-label="Kenyan bookmakers"
+        className="inline-flex h-7 w-7 items-center justify-center text-base leading-none text-blue-400 transition-colors hover:text-blue-200"
+      >
+        →
+      </Link>
+    </div>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   return (
     <QueryClientProvider client={queryClient}>
+      <KenyanNavLink />
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
     </QueryClientProvider>
