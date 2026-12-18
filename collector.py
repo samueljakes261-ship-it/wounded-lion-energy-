@@ -2730,10 +2730,10 @@ def _write_status(
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),
             "betfair_exchange": _exchange_card(
-                "Betfair Exchange", ex_live_status, ex_live_age, now_dt
+                "Betfair", ex_live_status, ex_live_age, now_dt
             ),
             "betfair_exchange_prematch": _exchange_card(
-                "Betfair Exchange Prematch",
+                "Betfair Prematch",
                 ex_pm_status,
                 ex_pm_age,
                 now_dt,
