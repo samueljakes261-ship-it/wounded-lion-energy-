@@ -9,6 +9,7 @@ from parsers.betfair_exchange.chrome_session import (
     interpret_fetch,
     pick_betfair_page,
 )
+from parsers.betfair_exchange.constants import PAGE_URL
 from parsers.betfair_exchange.fetch import FetchError
 
 
@@ -48,14 +49,14 @@ class _Page:
 
 def test_kolay90_tab_is_not_treated_as_betfair():
     kolay = _Page("https://kolay91.com/sports")
-    betfair = _Page("https://ero.betfair.ro/exchange/plus/football")
+    betfair = _Page("https://www.betfair.ro/exchange/plus/football")
     assert betfair_host(kolay.url) is False
     assert pick_betfair_page([kolay, betfair]) is betfair
 
 
 def test_existing_betfair_tab_supplies_the_key_without_a_new_navigation():
     page = _Page(
-        "https://ero.betfair.ro/exchange/plus/football",
+        "https://www.betfair.ro/exchange/plus/football",
         entries="https://scan-inbf.betfair.ro/search?_ak=fromchrome1&alt=json",
     )
     session = ChromeSession(pages=[page], opener=lambda: (_ for _ in ()).throw(AssertionError("opened")))
@@ -96,6 +97,35 @@ def test_browser_fetch_status_is_preserved():
     else:
         raise AssertionError("403 was accepted")
     assert interpret_fetch({"status": 200, "text": '{"ok": 1}'}) == {"ok": 1}
+
+
+def test_api_host_page_is_replaced_with_the_exchange_website():
+    page = _Page(
+        "https://ero.betfair.ro/exchange/plus/football",
+        html=(
+            "<title>Service not Found</title>"
+            "<b>The URL you specified did not correspond to a service.</b>"
+        ),
+    )
+    session = ChromeSession(pages=[page], opener=lambda: page)
+    session.connect()
+    assert session.app_key() == "fromchrome1"
+    assert page.url == PAGE_URL
+    assert PAGE_URL.startswith("https://www.betfair.ro/exchange/")
+
+
+def test_service_not_found_body_is_not_treated_as_odds():
+    try:
+        interpret_fetch(
+            {
+                "status": 200,
+                "text": "<title>Service not Found</title> did not correspond to a service",
+            }
+        )
+    except FetchError as exc:
+        assert "Service not Found" in str(exc)
+    else:
+        raise AssertionError("service page was accepted")
 
 
 def test_local_transport_names_the_kolay90_chrome():

@@ -30,9 +30,25 @@ async ({url, method, body}) => {
 """
 
 
+_API_HOSTS = {"ero.betfair.ro", "scan-inbf.betfair.ro"}
+
+
 def betfair_host(url: str) -> bool:
     host = (urlsplit(url or "").hostname or "").lower()
     return host == "betfair.ro" or host.endswith(".betfair.ro")
+
+
+def on_exchange_site(url: str) -> bool:
+    parsed = urlsplit(url or "")
+    host = (parsed.hostname or "").lower()
+    if host in _API_HOSTS:
+        return False
+    return betfair_host(url) and "/exchange/" in (parsed.path or "")
+
+
+def service_missing(html: str) -> bool:
+    text = html or ""
+    return "Service not Found" in text or "did not correspond to a service" in text
 
 
 def pick_betfair_page(pages):
@@ -47,6 +63,8 @@ def interpret_fetch(result) -> dict:
         raise FetchError("Kolay90 Chrome returned no Betfair body")
     status = result.get("status")
     text = result.get("text") or ""
+    if service_missing(text):
+        raise FetchError("Betfair returned Service not Found for this address")
     restricted = status == 403 or "Restricted" in text[:4000]
     if status == 429:
         raise FetchError("rate limited", status=429)
@@ -112,28 +130,41 @@ class ChromeSession:
         except Exception:
             entries = ""
         found = discover_app_key(entries or "")
+        if not found:
+            found = discover_app_key(self._html()[:200000])
         if found:
             self._seen = found
         return found
 
+    def _html(self) -> str:
+        try:
+            return self._page.content() or ""
+        except Exception:
+            return ""
+
+    def _open_exchange(self) -> None:
+        print(f"[BETFAIR LOCAL] Opening {PAGE_URL} in Kolay90 Chrome", flush=True)
+        self._page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=45000)
+
     def app_key(self) -> str:
         if not self._connected:
             self.connect()
-        found = self._scan()
-        if found:
-            return found
-        self._page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=45000)
+        if on_exchange_site(getattr(self._page, "url", "") or ""):
+            found = self._scan()
+            if found:
+                return found
+        else:
+            self._open_exchange()
         for _ in range(40):
             found = self._scan()
             if found:
                 return found
+            html = self._html()
+            if service_missing(html):
+                raise FetchError("Betfair returned Service not Found for this address")
+            if "Restricted" in html:
+                raise FetchError("exchange page restricted", restricted=True, status=403)
             self._page.wait_for_timeout(500)
-        try:
-            html = self._page.content()
-        except Exception:
-            html = ""
-        if "Restricted" in html:
-            raise FetchError("exchange page restricted", restricted=True, status=403)
         raise FetchError("application key was not on the exchange page")
 
     def fetch_json(self, method: str, url: str, body) -> dict:

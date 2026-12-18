@@ -10,7 +10,9 @@ import os
 
 NAV_HOST = "https://scan-inbf.betfair.ro"
 PRICE_HOST = "https://ero.betfair.ro"
-PAGE_URL = "https://ero.betfair.ro/exchange/plus/football"
+# The website. ero.betfair.ro is only the price API, and a browser path
+# there answers "Service not Found".
+PAGE_URL = "https://www.betfair.ro/exchange/plus/"
 
 CURRENCY = "RON"
 LOCALE = "ro"
