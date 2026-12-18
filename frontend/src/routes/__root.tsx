@@ -124,12 +124,13 @@ function RootShell({ children }: { children: ReactNode }) {
 // styling, or behavior otherwise.
 function KenyanNavLink() {
   return (
-    <div className="flex justify-end px-4 py-1.5 bg-slate-950 border-b border-slate-900">
+    <div className="flex justify-end bg-black px-4 py-1.5">
       <Link
         to="/kenyan"
-        className="text-xs font-semibold tracking-wide text-slate-500 hover:text-cyan-400 transition-colors"
+        aria-label="Kenyan bookmakers"
+        className="inline-flex h-7 w-7 items-center justify-center text-base leading-none text-blue-400 transition-colors hover:text-blue-200"
       >
-        KENYAN BOOKMAKERS →
+        →
       </Link>
     </div>
   );

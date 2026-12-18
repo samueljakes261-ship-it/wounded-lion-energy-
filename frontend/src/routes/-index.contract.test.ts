@@ -138,6 +138,16 @@ describe("BACK vs LAY UI contract (frontend/src/routes/index.tsx)", () => {
     expect(i18n).toMatch(/backVsBackOpportunities: "BACK vs BACK OPPORTUNITIES"/)
   })
 
+  it("starts collector health and filters collapsed and drops the brand heading", () => {
+    expect(SOURCE).toMatch(/const \[healthOpen, setHealthOpen\] = useState\(false\)/)
+    expect(SOURCE).toMatch(/const \[filtersOpen, setFiltersOpen\] = useState\(false\)/)
+    expect(SOURCE).toMatch(/testId="health-toggle"/)
+    expect(SOURCE).toMatch(/testId="filters-toggle"/)
+    expect(SOURCE).toMatch(/data-testid=\{testId\}/)
+    expect(SOURCE).not.toMatch(/t\(lang, "title"\)/)
+    expect(SOURCE).not.toMatch(/Wounded Lion Energy/)
+  })
+
   it("keeps the Turkish collector chips and leaves Betfair off the dashboard", () => {
     expect(SOURCE).toMatch(/\["orbit", "betkanyon", "onwin", "kolay90"\]/)
     expect(SOURCE).not.toMatch(/function BetfairCard/)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { resolveApiConfig } from "@/lib/api-config"
 import { t, type FeedMode, type Lang } from "@/lib/i18n"
@@ -309,12 +309,9 @@ function CollectorStatusPanel({
       : status.opportunityCount
 
   return (
-    <Card className="bg-slate-900 border-slate-800">
+    <Card className="wle-card shadow-none">
       <CardContent className="py-4">
         <div className="flex flex-wrap items-center gap-4">
-          <div className="text-xs font-semibold text-slate-500 tracking-wide">
-            {t(lang, "collectors")}
-          </div>
           {order.map((key) => {
             const collector = status.collectors[key]
             if (!collector) {
@@ -377,7 +374,7 @@ function BackLayCard({
   return (
     <Card
       data-testid="back-lay-card"
-      className="bg-slate-900 border-slate-800 hover:border-cyan-500/50 transition-colors duration-300"
+      className="wle-card shadow-none"
     >
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
@@ -434,7 +431,7 @@ function OverUnderCard({
   return (
     <Card
       data-testid="over-under-card"
-      className="bg-slate-900 border-slate-800 hover:border-cyan-500/50 transition-colors duration-300"
+      className="wle-card shadow-none"
     >
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
@@ -482,7 +479,7 @@ function OpportunityCard({
   }, [opportunity])
 
   return (
-    <Card className="bg-slate-900 border-slate-800 hover:border-cyan-500/50 transition-colors duration-300 overflow-hidden">
+    <Card className="wle-card shadow-none overflow-hidden">
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger asChild>
           <button type="button" className="w-full text-left cursor-pointer">
@@ -556,6 +553,44 @@ function OpportunityCard({
   )
 }
 
+function CollapseSection({
+  open,
+  onToggle,
+  label,
+  testId,
+  children,
+}: {
+  open: boolean
+  onToggle: () => void
+  label: string
+  testId: string
+  children: ReactNode
+}) {
+  return (
+    <section>
+      <button
+        type="button"
+        data-testid={testId}
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex items-center gap-2 text-xs font-semibold tracking-wide text-blue-300 hover:text-blue-200"
+      >
+        <ChevronDown
+          className={`w-4 h-4 transition-transform duration-200 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+        {label}
+      </button>
+      <div className={`wle-collapse ${open ? "is-open" : ""}`}>
+        <div>
+          <div className={open ? "pt-3" : ""}>{children}</div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 function Dashboard() {
   const [opportunities, setOpportunities] = useState<ApiOpportunity[]>([])
   const [loading, setLoading] = useState(true)
@@ -566,6 +601,8 @@ function Dashboard() {
   const [lang, setLang] = useState<Lang>("tr")
   const [mode, setMode] = useState<FeedMode>("live")
   const [backBackOpen, setBackBackOpen] = useState(false)
+  const [healthOpen, setHealthOpen] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [minArb, setMinArb] = useState("")
   const [maxArb, setMaxArb] = useState("")
   const [minOdds, setMinOdds] = useState("")
@@ -680,22 +717,19 @@ function Dashboard() {
   )
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6">
+    <div className="min-h-screen bg-black text-blue-200 p-4 sm:p-6">
       <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex items-center justify-between gap-4 flex-wrap">
-          <div>
-            <h1 className="text-3xl font-bold">{t(lang, "title")}</h1>
-            <p className="text-slate-400">
-              {mode === "live" ? t(lang, "subtitleLive") : t(lang, "subtitlePrematch")}
-            </p>
-          </div>
+          <p className="text-sm text-blue-300/80">
+            {mode === "live" ? t(lang, "subtitleLive") : t(lang, "subtitlePrematch")}
+          </p>
 
           <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex rounded-md overflow-hidden border border-slate-700">
+            <div className="flex rounded-md overflow-hidden border border-blue-900">
               <button
                 type="button"
                 className={`px-3 py-1 text-sm font-semibold ${
-                  lang === "tr" ? "bg-cyan-500 text-black" : "bg-slate-900 text-slate-300"
+                  lang === "tr" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
                 }`}
                 onClick={() => setLang("tr")}
               >
@@ -704,7 +738,7 @@ function Dashboard() {
               <button
                 type="button"
                 className={`px-3 py-1 text-sm font-semibold ${
-                  lang === "en" ? "bg-cyan-500 text-black" : "bg-slate-900 text-slate-300"
+                  lang === "en" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
                 }`}
                 onClick={() => setLang("en")}
               >
@@ -712,13 +746,13 @@ function Dashboard() {
               </button>
             </div>
 
-            <div className="flex rounded-md overflow-hidden border border-slate-700">
+            <div className="flex rounded-md overflow-hidden border border-blue-900">
               <button
                 type="button"
                 className={`px-3 py-1 text-sm font-semibold ${
                   mode === "live"
-                    ? "bg-emerald-500 text-black"
-                    : "bg-slate-900 text-slate-300"
+                    ? "bg-blue-500 text-black"
+                    : "bg-black text-blue-300"
                 }`}
                 onClick={() => setMode("live")}
               >
@@ -728,8 +762,8 @@ function Dashboard() {
                 type="button"
                 className={`px-3 py-1 text-sm font-semibold ${
                   mode === "prematch"
-                    ? "bg-emerald-500 text-black"
-                    : "bg-slate-900 text-slate-300"
+                    ? "bg-blue-500 text-black"
+                    : "bg-black text-blue-300"
                 }`}
                 onClick={() => setMode("prematch")}
               >
@@ -750,7 +784,7 @@ function Dashboard() {
           </div>
         </div>
 
-        <div className="text-sm text-slate-500">
+        <div className="text-sm text-blue-300/70">
           {lastUpdated
             ? `${t(lang, "lastUpdated")}: ${lastUpdated.toLocaleTimeString()}`
             : t(lang, "waiting")}
@@ -764,13 +798,23 @@ function Dashboard() {
           </div>
         ) : null}
 
-        <CollectorStatusPanel status={collectorStatus} mode={mode} lang={lang} />
+        <CollapseSection
+          open={healthOpen}
+          onToggle={() => setHealthOpen((current) => !current)}
+          label={t(lang, "collectors")}
+          testId="health-toggle"
+        >
+          <CollectorStatusPanel status={collectorStatus} mode={mode} lang={lang} />
+        </CollapseSection>
 
-        <Card className="bg-slate-900 border-slate-800">
+        <CollapseSection
+          open={filtersOpen}
+          onToggle={() => setFiltersOpen((current) => !current)}
+          label={t(lang, "filters")}
+          testId="filters-toggle"
+        >
+        <Card className="wle-card shadow-none">
           <CardContent className="py-3 space-y-3">
-            <div className="text-xs font-semibold text-slate-500 tracking-wide">
-              {t(lang, "filters")}
-            </div>
             <div className="flex flex-wrap gap-3">
               <label className="flex items-center gap-2 text-xs text-slate-400">
                 {t(lang, "minArb")}
@@ -817,8 +861,8 @@ function Dashboard() {
                 type="button"
                 className={`px-2 py-1 text-xs rounded-md border ${
                   selectedBooks.length === 0
-                    ? "bg-cyan-500 text-black border-cyan-500"
-                    : "bg-slate-950 text-slate-300 border-slate-700"
+                    ? "bg-blue-500 text-black border-blue-500"
+                    : "bg-black text-blue-300 border-blue-900"
                 }`}
                 onClick={() => setSelectedBooks([])}
               >
@@ -834,8 +878,8 @@ function Dashboard() {
                     type="button"
                     className={`px-2 py-1 text-xs rounded-md border ${
                       active
-                        ? "bg-cyan-500 text-black border-cyan-500"
-                        : "bg-slate-950 text-slate-300 border-slate-700"
+                        ? "bg-blue-500 text-black border-blue-500"
+                        : "bg-black text-blue-300 border-blue-900"
                     }`}
                     onClick={() =>
                       setSelectedBooks((current) =>
@@ -856,9 +900,10 @@ function Dashboard() {
             </div>
           </CardContent>
         </Card>
+        </CollapseSection>
 
         {loading && opportunities.length === 0 && !error ? (
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="wle-card shadow-none">
             <CardContent className="py-12 text-center">
               <RefreshCw className="w-8 h-8 mx-auto mb-4 animate-spin text-cyan-400" />
               <div className="text-lg font-semibold">{t(lang, "scanning")}</div>
@@ -868,7 +913,7 @@ function Dashboard() {
             </CardContent>
           </Card>
         ) : error && opportunities.length === 0 ? (
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="wle-card shadow-none">
             <CardContent className="py-12 text-center">
               <AlertTriangle className="w-10 h-10 mx-auto mb-4 text-amber-500" />
               <div className="text-xl font-semibold">
@@ -878,7 +923,7 @@ function Dashboard() {
             </CardContent>
           </Card>
         ) : opportunities.length === 0 ? (
-          <Card className="bg-slate-900 border-slate-800">
+          <Card className="wle-card shadow-none">
             <CardContent className="py-12 text-center">
               <TrendingUp className="w-10 h-10 mx-auto mb-4 text-slate-500" />
               <div className="text-xl font-semibold">
@@ -890,11 +935,11 @@ function Dashboard() {
           <div className="space-y-6">
             <>
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold tracking-wide text-slate-400">
+              <h2 className="text-sm font-semibold tracking-wide text-blue-300/80">
                 {t(lang, "backVsLay")}
               </h2>
               {backLayOpportunities.length === 0 ? (
-                <div className="text-sm text-slate-500">{t(lang, "noBackLay")}</div>
+                <div className="text-sm text-blue-300/60">{t(lang, "noBackLay")}</div>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {backLayOpportunities.map((opportunity, index) => (
@@ -910,7 +955,7 @@ function Dashboard() {
 
             {overUnderOpportunities.length > 0 ? (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold tracking-wide text-slate-400">
+                <h2 className="text-sm font-semibold tracking-wide text-blue-300/80">
                   {t(lang, "overUnder")}
                 </h2>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -935,7 +980,7 @@ function Dashboard() {
                   <button
                     type="button"
                     data-testid="back-back-toggle"
-                    className="flex items-center gap-2 text-sm font-semibold tracking-wide text-slate-400 hover:text-slate-200"
+                    className="flex items-center gap-2 text-sm font-semibold tracking-wide text-blue-300/80 hover:text-blue-200"
                   >
                     <ChevronDown
                       className={`w-4 h-4 transition-transform duration-200 ${
