@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from parsers.betfair_exchange.constants import PAGE_URL
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, discover_app_key
@@ -20,17 +20,16 @@ async ({url, method, body, headers}) => {
   const response = await fetch(url, {
     method,
     credentials: "include",
-    headers: Object.assign({
-      "Accept": "application/json, text/plain, */*",
-      "Content-Type": "application/json"
-    }, headers || {}),
+    headers: headers || {},
     body: body == null ? undefined : JSON.stringify(body)
   });
   return {status: response.status, text: await response.text()};
 }
 """
 
-_HEADER_KEEP = {"accept", "content-type", "x-application", "accept-language"}
+# Content-Type is set once below. Copying the page's content-type as well
+# makes Chrome send two, and Betfair answers 415 DSC-0011.
+_HEADER_KEEP = {"x-application", "accept-language"}
 
 
 _API_HOSTS = {"ero.betfair.ro", "scan-inbf.betfair.ro"}
@@ -52,6 +51,20 @@ def on_exchange_site(url: str) -> bool:
 def service_missing(html: str) -> bool:
     text = html or ""
     return "Service not Found" in text or "did not correspond to a service" in text
+
+
+def request_headers(extra, *, method: str) -> dict:
+    """One header name, one value. GET does not send a content type."""
+    merged: dict[str, str] = {}
+    for key, value in (extra or {}).items():
+        name = str(key).lower()
+        if name in {"content-type", "accept", "cookie", "host"} or not value:
+            continue
+        merged[name] = str(value)
+    merged["accept"] = "application/json, text/plain, */*"
+    if method != "GET":
+        merged["content-type"] = "application/json"
+    return merged
 
 
 def kept_headers(headers) -> dict:
@@ -82,19 +95,6 @@ def facet_request(template_url, template_body, fallback_url, fallback_body, *, i
         body["filter"] = filt
     filt["inPlayOnly"] = bool(in_play_only)
     return template_url or fallback_url, body
-
-
-def bymarket_from_page(page_url: str, requested_url: str) -> str:
-    """Keep the page's currency and locale. Replace only the market ids."""
-    page = urlsplit(page_url or "")
-    requested = urlsplit(requested_url or "")
-    if not page.scheme or "bymarket" not in (page.path or ""):
-        return requested_url
-    page_query = dict(parse_qsl(page.query, keep_blank_values=True))
-    requested_query = dict(parse_qsl(requested.query, keep_blank_values=True))
-    if requested_query.get("marketIds"):
-        page_query["marketIds"] = requested_query["marketIds"]
-    return urlunsplit((page.scheme, page.netloc, page.path, urlencode(page_query), ""))
 
 
 def pick_betfair_page(pages):
@@ -147,7 +147,7 @@ class ChromeSession:
         self._facet_url: str | None = None
         self._facet_post: str | None = None
         self._facet_headers: dict = {}
-        self._price_url: str | None = None
+        self._ignore_capture = False
         self._connected = False
 
     def connect(self) -> None:
@@ -171,13 +171,13 @@ class ChromeSession:
         found = discover_app_key(url)
         if found:
             self._seen = found
+        if self._ignore_capture:
+            return
         post = getattr(request, "post_data", None)
         if method == "POST" and "facet/v1/search" in url and post:
             self._facet_url = url.split("#", 1)[0]
             self._facet_post = post
             self._facet_headers = kept_headers(getattr(request, "headers", None))
-        if "readonly/v1/bymarket" in url and "_ak=" in url:
-            self._price_url = url.split("#", 1)[0]
 
     def _scan(self) -> str | None:
         if self._seen:
@@ -246,7 +246,7 @@ class ChromeSession:
         if not self._connected:
             self.connect()
         key = self.app_key()
-        headers = {"X-Application": key}
+        extra = {"X-Application": key}
         send_body = body
         if method == "POST" and "facet/v1/search" in url:
             self._wait_for_page_search()
@@ -257,14 +257,17 @@ class ChromeSession:
                 body,
                 in_play_only=bool((body or {}).get("filter", {}).get("inPlayOnly")),
             )
-            headers.update(self._facet_headers)
-            headers["X-Application"] = key
-        elif method == "GET" and self._price_url and "bymarket" in url:
-            url = bymarket_from_page(self._price_url, url)
-        result = self._page.evaluate(
-            _FETCH,
-            {"url": url, "method": method, "body": send_body, "headers": headers},
-        )
+            extra.update(self._facet_headers)
+            extra["X-Application"] = key
+        headers = request_headers(extra, method=method)
+        self._ignore_capture = True
+        try:
+            result = self._page.evaluate(
+                _FETCH,
+                {"url": url, "method": method, "body": send_body, "headers": headers},
+            )
+        finally:
+            self._ignore_capture = False
         if isinstance(result, dict):
             result = {**result, "url": url}
         return interpret_fetch(result)

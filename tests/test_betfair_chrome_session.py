@@ -8,9 +8,9 @@ from parsers.betfair_exchange.chrome_session import (
     ChromeBridge,
     ChromeSession,
     betfair_host,
-    bymarket_from_page,
     facet_request,
     interpret_fetch,
+    request_headers,
     pick_betfair_page,
 )
 from parsers.betfair_exchange.constants import PAGE_URL
@@ -169,22 +169,6 @@ def test_catalogue_search_reuses_the_page_request_and_sets_in_play():
     assert body["currencyCode"] == "RON"
 
 
-def test_prices_keep_the_page_currency_and_swap_market_ids():
-    page = (
-        "https://ero.betfair.ro/www/sports/exchange/readonly/v1/bymarket"
-        "?_ak=fromchrome1&alt=json&currencyCode=RON&locale=ro&marketIds=1.1&types=MARKET_STATE"
-    )
-    requested = (
-        "https://ero.betfair.ro/www/sports/exchange/readonly/v1/bymarket"
-        "?_ak=other&currencyCode=GBP&locale=en&marketIds=1.2,1.3"
-    )
-    url = bymarket_from_page(page, requested)
-    assert "marketIds=1.2%2C1.3" in url or "marketIds=1.2,1.3" in url
-    assert "currencyCode=RON" in url
-    assert "locale=ro" in url
-    assert "currencyCode=GBP" not in url
-
-
 def test_session_sends_the_page_search_instead_of_the_rejected_body():
     page = _Page(
         "https://www.betfair.ro/exchange/plus/ro/fotbal-pariuri-1",
@@ -222,7 +206,20 @@ def test_session_sends_the_page_search_instead_of_the_rejected_body():
     )
     assert sent["body"]["filter"]["inPlayOnly"] is True
     assert sent["body"]["filter"]["region"] == "keep-me"
-    assert "cookie" not in {str(key).lower() for key in sent["headers"]}
+    names = [str(key).lower() for key in sent["headers"]]
+    assert names.count("content-type") == 1
+    assert "cookie" not in names
+
+
+def test_content_type_is_sent_once_and_not_on_get():
+    headers = request_headers(
+        {"Content-Type": "application/json", "content-type": "application/json; charset=UTF-8", "cookie": "secret"},
+        method="POST",
+    )
+    assert list(headers).count("content-type") == 1
+    assert headers["content-type"] == "application/json"
+    assert "cookie" not in headers
+    assert "content-type" not in request_headers({}, method="GET")
 
 
 def test_http_400_keeps_a_short_reason():
