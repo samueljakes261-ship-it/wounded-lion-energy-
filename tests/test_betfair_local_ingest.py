@@ -45,7 +45,7 @@ def snapshots(tmp_path, monkeypatch):
     return datetime.now(timezone.utc)
 
 
-def test_live_post_keeps_raw_back_odds_and_rejects_lay(snapshots):
+def test_live_post_keeps_back_and_lay_and_rejects_an_unknown_side(snapshots):
     now = snapshots
     stored = accept_remote_snapshot(
         "live",
@@ -69,10 +69,35 @@ def test_live_post_keeps_raw_back_odds_and_rejects_lay(snapshots):
     assert feed["receipt"]["delayed"] is True
     assert feed["receipt"]["virtual"] is True
     assert feed["receipt"]["route"] == "proxy"
+    lay = _row("live", now, side="LAY")
+    lay["home_odds"] = 2.16
+    lay["draw_odds"] = 3.55
+    lay["away_odds"] = 3.8
+    both = accept_remote_snapshot(
+        "live",
+        {"matches": [_row("live", now), lay]},
+        "Bearer local-test-token",
+        now,
+    )
+    assert both["accepted"] is True
+    assert both["count"] == 2
+    sides = {match.side: match.home_odds for match in live_feed(now)["matches"]}
+    assert sides == {"BACK": 2.1, "LAY": 2.16}
+    prematch_lay = _row("prematch", now, side="LAY")
+    prematch_lay["home_odds"] = 4.5
+    posted = accept_remote_snapshot(
+        "prematch",
+        {"matches": [_row("prematch", now), prematch_lay]},
+        "Bearer local-test-token",
+        now,
+    )
+    assert posted["count"] == 2
+    prematch_sides = {match.side: match.home_odds for match in prematch_feed(now)["matches"]}
+    assert prematch_sides == {"BACK": 2.1, "LAY": 4.5}
     with pytest.raises(IngestRejected) as rejected:
         accept_remote_snapshot(
             "live",
-            {"matches": [_row("live", now, side="LAY")]},
+            {"matches": [_row("live", now, side="MIDDLE")]},
             "Bearer local-test-token",
             now,
         )
