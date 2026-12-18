@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 
 from parsers.betfair_exchange.chrome_session import (
@@ -11,6 +12,7 @@ from parsers.betfair_exchange.chrome_session import (
     facet_request,
     interpret_fetch,
     request_headers,
+    request_post_text,
     pick_betfair_page,
 )
 from parsers.betfair_exchange.constants import PAGE_URL
@@ -209,6 +211,30 @@ def test_session_sends_the_page_search_instead_of_the_rejected_body():
     names = [str(key).lower() for key in sent["headers"]]
     assert names.count("content-type") == 1
     assert "cookie" not in names
+
+
+def test_gzip_search_body_is_read_without_raising():
+    body = json.dumps({"filter": {"inPlayOnly": False}, "locale": "ro"}).encode("utf-8")
+
+    class GzipRequest:
+        url = "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=fromchrome1&alt=json"
+        method = "POST"
+        headers = {}
+        post_data_buffer = gzip.compress(body)
+
+        @property
+        def post_data(self):
+            raise UnicodeDecodeError("utf-8", b"\x1f\x8b", 1, 2, "invalid start byte")
+
+    assert json.loads(request_post_text(GzipRequest()))["locale"] == "ro"
+    page = _Page(
+        "https://www.betfair.ro/exchange/plus/ro/fotbal-pariuri-1",
+        entries="https://scan-inbf.betfair.ro/search?_ak=fromchrome1",
+    )
+    session = ChromeSession(pages=[page], opener=lambda: page)
+    session.connect()
+    session._capture(GzipRequest())
+    assert "inPlayOnly" in (session._facet_post or "")
 
 
 def test_content_type_is_sent_once_and_not_on_get():

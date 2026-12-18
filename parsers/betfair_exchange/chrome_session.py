@@ -7,6 +7,7 @@ tabs stay open, and Chrome is not closed.
 
 from __future__ import annotations
 
+import gzip
 import json
 import queue
 import threading
@@ -65,6 +66,33 @@ def request_headers(extra, *, method: str) -> dict:
     if method != "GET":
         merged["content-type"] = "application/json"
     return merged
+
+
+def request_post_text(request) -> str | None:
+    """JSON text from a search body. Betfair gzips it, and Playwright's
+    text view then raises UnicodeDecodeError inside the event listener.
+    """
+    raw = None
+    try:
+        raw = request.post_data_buffer
+    except Exception:
+        raw = None
+    if isinstance(raw, (bytes, bytearray)) and raw:
+        if bytes(raw[:2]) == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(bytes(raw))
+            except Exception:
+                return None
+        try:
+            text = bytes(raw).decode("utf-8")
+        except Exception:
+            return None
+        return text or None
+    try:
+        text = request.post_data
+    except Exception:
+        return None
+    return text or None
 
 
 def kept_headers(headers) -> dict:
@@ -166,6 +194,12 @@ class ChromeSession:
         self._connected = True
 
     def _capture(self, request) -> None:
+        try:
+            self._remember(request)
+        except Exception:
+            return
+
+    def _remember(self, request) -> None:
         url = getattr(request, "url", "") or ""
         method = (getattr(request, "method", "") or "").upper()
         found = discover_app_key(url)
@@ -173,7 +207,7 @@ class ChromeSession:
             self._seen = found
         if self._ignore_capture:
             return
-        post = getattr(request, "post_data", None)
+        post = request_post_text(request)
         if method == "POST" and "facet/v1/search" in url and post:
             self._facet_url = url.split("#", 1)[0]
             self._facet_post = post
