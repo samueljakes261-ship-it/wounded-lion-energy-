@@ -7,6 +7,7 @@ championship id as `champId`.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from parsers.grandpasha.constants import (
@@ -58,24 +59,51 @@ def prematch_sports_url() -> str:
     return live_sports_url().replace("/live/sports?", "/prematch/sports?", 1)
 
 
-def prematch_events_url(
-    champ_id: int,
-    sport_id: int = 1,
-    country_id: int | None = None,
-) -> str:
-    """Prematch board for one captured championship.
+PREMATCH_MIXED_PATH = "/prematch/getmixedsportsandeventswithoutright"
+COMMON_MIXED_PATH = "/common/getmixedsportandeventslistwithoutright"
 
-    The page URL carries `sport`, `country` and `champ`. `champ` is the
-    tournament id. The stake list matches the live event request.
+
+def _date_window() -> tuple[str, str]:
+    now = datetime.now(timezone.utc)
+    end = (now + timedelta(days=14)).replace(hour=23, minute=59, second=59, microsecond=0)
+
+    def stamp(moment: datetime) -> str:
+        millis = moment.microsecond // 1000
+        return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{millis:03d}Z"
+
+    return stamp(now), stamp(end)
+
+
+def prematch_tournament_url(
+    tournament_id: int,
+    path: str = PREMATCH_MIXED_PATH,
+) -> str:
+    """One championship, on the mixed prematch request that carries stakes.
+
+    `geteventslistwithstaketypes` with `champId` returns an empty body
+    on this host. The working prematch request is the mixed list, keyed
+    by `tournamentId`, which is the `champ` value on the prematch page.
     """
-    extra = []
-    if country_id is not None:
-        extra.append(("countryId", str(int(country_id))))
-    extra.append(("champId", str(int(champ_id))))
-    return (
-        f"{_root()}/prematch/geteventslistwithstaketypes?"
-        f"{_event_query(sport_id, extra)}"
+    start_date, end_date = _date_window()
+    params = [
+        ("startDate", start_date),
+        ("endDate", end_date),
+        ("period", "0"),
+        ("tournamentId", str(int(tournament_id))),
+    ]
+    for stake in LIVE_STAKES:
+        params.append(("stakeTypes", str(stake)))
+    params.extend(
+        (
+            ("isTournament", "false"),
+            ("eventFilterType", "false"),
+            ("includeLiveEvents", "false"),
+            ("langId", LANG_ID),
+            ("partnerId", PARTNER_ID),
+            ("countryCode", COUNTRY_CODE),
+        )
     )
+    return f"{_root()}{path}?{urlencode(params)}"
 
 
 def tournaments_by_group_url(group_id: int, time_filter: int = 0) -> str:

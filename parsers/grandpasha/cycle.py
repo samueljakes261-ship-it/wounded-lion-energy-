@@ -25,7 +25,8 @@ from parsers.grandpasha.urls import (
     describe_url,
     live_events_url,
     live_sports_url,
-    prematch_events_url,
+    COMMON_MIXED_PATH,
+    prematch_tournament_url,
     tournaments_by_group_url,
 )
 
@@ -130,16 +131,27 @@ def run_prematch_cycle(
     )
     if not targets:
         return LiveCycle(sports_ok=bool(catalogue) or bool(rows), sport_ids=[], polls=[])
-    urls = [
-        prematch_events_url(champ_id, sport_id, country_id)
-        for champ_id, (sport_id, country_id) in targets.items()
+    requests = [
+        (champ_id, sport_id, prematch_tournament_url(champ_id))
+        for champ_id, (sport_id, _country_id) in targets.items()
     ]
-    log("PREMATCH", f"poll start events championships={len(urls)}")
-    fetched = {item.url: item for item in transport.get_many(urls)}
+    log("PREMATCH", f"poll start events championships={len(requests)}")
+    fetched = {item.url: item for item in transport.get_many([url for _champ, _sport, url in requests])}
+    retry_for = {}
+    for champ_id, _sport_id, url in requests:
+        if _needs_other_path(fetched.get(url)):
+            retry_for[champ_id] = prematch_tournament_url(champ_id, COMMON_MIXED_PATH)
+    if retry_for:
+        log("PREMATCH", f"empty mixed boards={len(retry_for)} retrying common path")
+        for item in transport.get_many(list(retry_for.values())):
+            fetched[item.url] = item
     polls = []
-    for (champ_id, (sport_id, _country_id)), url in zip(targets.items(), urls):
+    for champ_id, sport_id, url in requests:
         result = fetched.get(url) or FetchResult(url=url, error="missing response")
-        _log_http("PREMATCH", result, suffix=f"champ={champ_id}")
+        if champ_id in retry_for:
+            retry_url = retry_for[champ_id]
+            result = fetched.get(retry_url) or result
+        _log_http("PREMATCH", result, suffix=f"tournament={champ_id}")
         poll = _poll_events("PREMATCH", champ_id, result, decryptor, "prematch")
         poll.key = ("champ", champ_id)
         poll.sport_id = sport_id
@@ -158,6 +170,14 @@ def run_prematch_cycle(
         sport_count=len({sport_id for sport_id, _country in targets.values()}),
         championship_count=len(targets),
     )
+
+
+def _needs_other_path(result: FetchResult | None) -> bool:
+    if result is None:
+        return True
+    if result.error or result.status != 200 or not result.body:
+        return True
+    return False
 
 
 def _prematch_catalogue(transport, decryptor, group_ids: list[int]) -> list[dict]:

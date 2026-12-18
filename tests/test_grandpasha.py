@@ -363,12 +363,15 @@ def test_prematch_poll_uses_the_championship_board(decryptor):
     started["AT"] = "Delta FC"
     body = json.dumps([coming, started])
     championships = [{"sport": 1, "country": 1230, "champ": 4261}]
-    transport = MapTransport({"champId=4261": body})
+    transport = MapTransport({"tournamentId=4261": body})
     cycle = run_prematch_cycle(
         transport, decryptor, group_ids=[], championships=championships
     )
-    assert any("champId=4261" in url and "countryId=1230" in url for url in transport.calls)
-    assert not any("/prematch/sports?" in url for url in transport.calls)
+    assert any(
+        "tournamentId=4261" in url and "getmixedsportsandeventswithoutright" in url
+        for url in transport.calls
+    )
+    assert not any("champId=" in url or "/prematch/sports?" in url for url in transport.calls)
     football = next(poll for poll in cycle.polls if poll.key == ("champ", 4261))
     assert football.ok is True
     priced = [match for match in football.matches if match.market == "1X2"]
@@ -384,7 +387,7 @@ def test_prematch_poll_uses_the_championship_board(decryptor):
     )
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
-    transport.mapping["champId=4261"] = FetchResult(url="", status=500, error="HTTP 500")
+    transport.mapping["tournamentId=4261"] = FetchResult(url="", status=500, error="HTTP 500")
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
 
