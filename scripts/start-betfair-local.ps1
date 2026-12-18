@@ -1,6 +1,6 @@
-# Betfair football odds collected on this PC and posted to the VPS.
+# Betfair football odds collected in the Kolay90 Chrome and posted to the VPS.
+# Chrome on 127.0.0.1:9222 is started when it is not already open.
 # Set the same BETFAIR_EXCHANGE_INGEST_TOKEN on this PC and on the VPS.
-# Set BETFAIR_EXCHANGE_PROXY only when this PC cannot open Betfair directly.
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root

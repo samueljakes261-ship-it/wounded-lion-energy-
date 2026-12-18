@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 from dotenv import load_dotenv
 
+from parsers.betfair_exchange.chrome_session import ChromeBridge
 from parsers.betfair_exchange.constants import route_name
 from parsers.betfair_exchange.remote_snapshot import match_to_payload
 from parsers.betfair_exchange.worker import ExchangeWorker
@@ -163,15 +164,27 @@ def main() -> int:
         _log("Collector is already running. Leave that window open.")
         return 0
     _claim_pid()
-    live = ExchangeWorker("LIVE")
-    prematch = ExchangeWorker("PREMATCH")
+    from parsers.kolay90_prematch.cdp import cdp_url
+    from parsers.kolay90_prematch.local_collector import ensure_local_chrome
+
+    ensure_local_chrome()
+    _log(f"Using Kolay90 Chrome at {cdp_url()}")
+    bridge = ChromeBridge()
+    try:
+        bridge.start()
+    except Exception as exc:
+        _log(f"Kolay90 Chrome did not attach ({exc})")
+        return 1
+    transport = bridge.transport()
+    live = ExchangeWorker("LIVE", transport=transport)
+    prematch = ExchangeWorker("PREMATCH", transport=transport)
     live.start()
     prematch.start()
     live_every = _interval("BETFAIR_EXCHANGE_LOCAL_LIVE_SECONDS", "5")
     prematch_every = _interval("BETFAIR_EXCHANGE_LOCAL_PREMATCH_SECONDS", "90")
     _log(
         f"Posting live every {live_every:.0f}s and prematch every {prematch_every:.0f}s "
-        f"via {route_name()} to {live_ingest_url()}"
+        f"via {transport.route} to {live_ingest_url()}"
     )
     next_prematch = 0.0
     try:
@@ -185,6 +198,7 @@ def main() -> int:
     finally:
         live.stop()
         prematch.stop()
+        bridge.stop()
 
 
 if __name__ == "__main__":

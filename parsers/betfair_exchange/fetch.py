@@ -67,10 +67,11 @@ def _chunks(ids: list[str], size: int):
 
 
 class ExchangeTransport:
-    def __init__(self, getter=None, poster=None, page_getter=None):
+    def __init__(self, getter=None, poster=None, page_getter=None, route: str | None = None):
         self._getter = getter
         self._poster = poster
         self._page_getter = page_getter
+        self._route_override = route
         self._key: str | None = None
         self._key_source = "unset"
         self.restricted = False
@@ -80,7 +81,7 @@ class ExchangeTransport:
 
     @property
     def route(self) -> str:
-        return route_name()
+        return self._route_override or route_name()
 
     def http(self) -> requests.Session:
         """Direct session, unless BETFAIR_EXCHANGE_PROXY is set.

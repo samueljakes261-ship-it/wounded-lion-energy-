@@ -1,0 +1,107 @@
+"""Betfair uses the Kolay90 Chrome tab. No real browser is started."""
+
+from __future__ import annotations
+
+from parsers.betfair_exchange.chrome_session import (
+    ChromeBridge,
+    ChromeSession,
+    betfair_host,
+    interpret_fetch,
+    pick_betfair_page,
+)
+from parsers.betfair_exchange.fetch import FetchError
+
+
+class _Request:
+    def __init__(self, url):
+        self.url = url
+
+
+class _Page:
+    def __init__(self, url="about:blank", entries="", html="<html></html>"):
+        self.url = url
+        self.entries = entries
+        self.html = html
+        self.handlers = []
+        self.opened = False
+
+    def on(self, _event, handler):
+        self.handlers.append(handler)
+
+    def evaluate(self, script, arg=None):
+        if isinstance(script, str) and "fetch(" in script:
+            return {"status": 200, "text": '{"currencyCode": "RON"}'}
+        return self.entries
+
+    def goto(self, url, **_kwargs):
+        self.opened = True
+        self.url = url
+        for handler in self.handlers:
+            handler(_Request(url + "?_ak=fromchrome1&alt=json"))
+
+    def wait_for_timeout(self, _ms):
+        return None
+
+    def content(self):
+        return self.html
+
+
+def test_kolay90_tab_is_not_treated_as_betfair():
+    kolay = _Page("https://kolay91.com/sports")
+    betfair = _Page("https://ero.betfair.ro/exchange/plus/football")
+    assert betfair_host(kolay.url) is False
+    assert pick_betfair_page([kolay, betfair]) is betfair
+
+
+def test_existing_betfair_tab_supplies_the_key_without_a_new_navigation():
+    page = _Page(
+        "https://ero.betfair.ro/exchange/plus/football",
+        entries="https://scan-inbf.betfair.ro/search?_ak=fromchrome1&alt=json",
+    )
+    session = ChromeSession(pages=[page], opener=lambda: (_ for _ in ()).throw(AssertionError("opened")))
+    session.connect()
+    assert session.app_key() == "fromchrome1"
+    assert page.opened is False
+    assert session.fetch_json("GET", "https://ero.betfair.ro/bymarket", None)["currencyCode"] == "RON"
+
+
+def test_a_new_tab_is_opened_only_when_chrome_has_no_betfair_page():
+    opened = _Page("about:blank")
+    session = ChromeSession(pages=[_Page("https://kolay91.com/")], opener=lambda: opened)
+    session.connect()
+    assert session._page is opened
+    assert session.app_key() == "fromchrome1"
+    assert opened.opened is True
+
+
+def test_restricted_chrome_page_is_reported():
+    page = _Page("about:blank", html="<h1>Restricted</h1><p>Region: RO</p>")
+    page.goto = lambda url, **_kwargs: None
+    session = ChromeSession(pages=[page], opener=lambda: page)
+    session.connect()
+    try:
+        session.app_key()
+    except FetchError as exc:
+        assert exc.restricted is True
+    else:
+        raise AssertionError("restricted page was accepted")
+
+
+def test_browser_fetch_status_is_preserved():
+    try:
+        interpret_fetch({"status": 403, "text": "<h1>Restricted</h1>"})
+    except FetchError as exc:
+        assert exc.status == 403
+        assert exc.restricted is True
+    else:
+        raise AssertionError("403 was accepted")
+    assert interpret_fetch({"status": 200, "text": '{"ok": 1}'}) == {"ok": 1}
+
+
+def test_local_transport_names_the_kolay90_chrome():
+    bridge = ChromeBridge()
+    transport = bridge.transport()
+    assert transport.route == "kolay90-chrome"
+    assert "ensure_local_chrome" in open(
+        "parsers/betfair_exchange/local_collector.py", encoding="utf-8"
+    ).read()
