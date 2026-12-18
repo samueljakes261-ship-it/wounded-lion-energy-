@@ -2442,8 +2442,15 @@ def _exchange_card(name, status_dict, age, now_dt, max_age=None):
     card["marketsParsed"] = status_dict.get("markets_parsed", 0) or 0
     card["published"] = status_dict.get("published", 0) or 0
     card["delayed"] = bool(status_dict.get("delayed"))
+    card["virtual"] = bool(status_dict.get("virtual"))
+    card["observational"] = bool(status_dict.get("observational"))
+    card["notice"] = status_dict.get("notice")
     card["currency"] = status_dict.get("currency")
     card["session"] = status_dict.get("session")
+    card["route"] = status_dict.get("route")
+    card["lastMatchTime"] = status_dict.get("last_match_time")
+    card["collectedAt"] = status_dict.get("collected_at")
+    card["dataAgeSeconds"] = status_dict.get("data_age_seconds")
     card["lastDiscovery"] = _iso(status_dict.get("last_discovery_at"))
     return card
 

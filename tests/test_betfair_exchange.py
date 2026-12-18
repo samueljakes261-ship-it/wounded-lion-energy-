@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import collector
-from parsers.betfair_exchange.book import ExchangeBook, net_back_odds
+from parsers.betfair_exchange.book import ExchangeBook
 from parsers.betfair_exchange.catalogue import parse_catalogue
-from parsers.betfair_exchange.fetch import PriceBatch, discover_app_key
+from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, PriceBatch, discover_app_key
 from parsers.betfair_exchange.prices import best_back, best_lay, parse_prices
 from parsers.betfair_exchange.worker import ExchangeWorker
 
@@ -66,6 +66,7 @@ def test_bymarket_ladders_keep_back_and_lay_separate():
     assert market.virtual is True
     assert market.status == "OPEN"
     assert market.inplay is False
+    assert market.last_match_time == datetime(2026, 12, 18, 0, 15, 49, 252000, tzinfo=timezone.utc)
     home = market.runners[1556985]
     assert [level.price for level in home.back] == [2.1, 2.08, 2.06]
     assert [level.size for level in home.back] == [494.29, 70.06, 795.9]
@@ -81,27 +82,31 @@ def test_bymarket_ladders_keep_back_and_lay_separate():
     assert len(short_lay.back) == 3
 
 
-def test_delayed_prices_are_not_published_and_lay_is_not_used_as_back(monkeypatch):
+def test_raw_back_prices_publish_when_delayed_and_virtual(monkeypatch):
+    monkeypatch.delenv("BETFAIR_EXCHANGE_COMMISSION", raising=False)
     book = ExchangeBook()
     book.replace_catalogue(_catalogue())
     payload = _prices()
+    assert all(market.delayed and market.virtual for market in payload.markets)
     book.apply_prices(payload.markets, payload.currency, datetime.now(timezone.utc), set())
-    monkeypatch.setenv("BETFAIR_EXCHANGE_COMMISSION", "0.05")
-    assert book.publishable(0.05, want_inplay=False) == []
-    fresh = _prices()
-    for market in fresh.markets:
-        market.delayed = False
-        market.virtual = False
-    book.apply_prices(fresh.markets, "RON", datetime.now(timezone.utc), set())
-    published = book.publishable(0.05, want_inplay=False)
+    published = book.publishable(want_inplay=False)
     assert len(published) == 8
     farul = next(match for match in published if match.event_id == "36438098")
     assert farul.side == "BACK"
     assert farul.bookmaker == "Betfair"
     assert farul.feed_type == "prematch"
-    assert farul.home_odds == round(net_back_odds(2.1, 0.05), 4)
+    assert farul.home_odds == 2.1
+    assert farul.home_odds != 2.045
     assert farul.home_odds != 2.16
-    assert book.publishable(None, want_inplay=False) == []
+    snap = book.snapshot()
+    assert snap.delayed is True
+    assert snap.virtual is True
+    stamps = [market.last_match_time for market in payload.markets if market.last_match_time]
+    assert snap.last_match_time == max(stamps)
+    monkeypatch.setenv("BETFAIR_EXCHANGE_COMMISSION", "0.05")
+    again = book.publishable(want_inplay=False)
+    home = next(match.home_odds for match in again if match.event_id == "36438098")
+    assert home == 2.1
 
 
 def test_suspended_closed_and_inactive_runners_are_not_published():
@@ -109,14 +114,11 @@ def test_suspended_closed_and_inactive_runners_are_not_published():
     catalogue = _catalogue()
     book.replace_catalogue(catalogue)
     payload = _prices()
-    for market in payload.markets:
-        market.delayed = False
-        market.virtual = False
     payload.markets[0].status = "SUSPENDED"
     payload.markets[1].status = "CLOSED"
     payload.markets[2].runners[8916863].status = "REMOVED"
     book.apply_prices(payload.markets, "RON", datetime.now(timezone.utc), set())
-    published = {match.event_id for match in book.publishable(0.02, want_inplay=False)}
+    published = {match.event_id for match in book.publishable(want_inplay=False)}
     assert "36438098" not in published
     assert "36438807" not in published
     assert "36440445" not in published
@@ -128,12 +130,9 @@ def test_a_failed_batch_keeps_the_other_market():
     markets = _catalogue()[:2]
     book.replace_catalogue(markets)
     payload = _prices()
-    for market in payload.markets:
-        market.delayed = False
-        market.virtual = False
     first = next(market for market in payload.markets if market.market_id == markets[0].market_id)
     book.apply_prices([first], "RON", datetime.now(timezone.utc), {markets[1].market_id})
-    published = book.publishable(0.0, want_inplay=False)
+    published = book.publishable(want_inplay=False)
     assert [match.event_id for match in published] == [str(markets[0].event_id)]
     book.replace_catalogue(markets[:1])
     assert book.market_ids() == [markets[0].market_id]
@@ -143,15 +142,15 @@ def test_a_failed_batch_keeps_the_other_market():
         datetime.now(timezone.utc),
         set(),
     )
-    assert book.publishable(0.0, want_inplay=False) == []
+    assert book.publishable(want_inplay=False) == []
     book.apply_prices(
         [first],
         "RON",
         datetime.now(timezone.utc) - timedelta(seconds=120),
         set(),
     )
-    assert book.publishable(0.0, want_inplay=False, max_age_seconds=30) == []
-    assert len(book.publishable(0.0, want_inplay=False, max_age_seconds=300)) == 1
+    assert book.publishable(want_inplay=False, max_age_seconds=30) == []
+    assert len(book.publishable(want_inplay=False, max_age_seconds=300)) == 1
 
 
 def test_duplicate_market_ids_collapse_and_malformed_payloads_fail():
@@ -233,8 +232,90 @@ def test_worker_shutdown_and_partial_price_failure():
     assert status["markets_discovered"] == 8
     assert status["markets_parsed"] == 1
     assert "failed" in (status["error"] or "")
-    assert worker.get_matches() == []
+    matches = worker.get_matches()
+    assert len(matches) == 1
+    assert matches[0].side == "BACK"
+    assert matches[0].home_odds > 1
+    assert status["delayed"] is True
+    assert status["virtual"] is True
+    assert status["observational"] is True
+    assert "not confirmed executable" in status["notice"]
+    assert status["last_match_time"]
+    assert status["collected_at"]
+    assert status["data_age_seconds"] is not None
+    assert status["route"] == "direct"
     assert calls["prices"] == 1
+
+
+def test_page_html_supplies_the_app_key_without_an_env_var(monkeypatch):
+    monkeypatch.delenv("BETFAIR_EXCHANGE_APP_KEY", raising=False)
+    seen = []
+
+    def page(_url):
+        seen.append("page")
+        return "https://ero.betfair.ro/www/sports/navigation/facet/v1/search?_ak=frompage123&alt=json"
+
+    def poster(url, _body):
+        seen.append(url)
+        return {"ok": True}
+
+    transport = ExchangeTransport(page_getter=page, poster=poster)
+    assert transport.route == "direct"
+    assert transport.discover(in_play_only=False) == {"ok": True}
+    assert transport.discover(in_play_only=True) == {"ok": True}
+    assert seen[:3] == [
+        "page",
+        "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=frompage123&alt=json",
+        "page",
+    ]
+
+
+def test_restricted_page_reports_http_403():
+    class Response:
+        status_code = 403
+        text = "<h1>Restricted</h1><p>Region: US</p>"
+
+    class Session:
+        def get(self, url, headers=None, timeout=None):
+            return Response()
+
+    transport = ExchangeTransport()
+    transport.http = lambda: Session()
+    try:
+        transport.resolve_key(refresh=True)
+    except FetchError as exc:
+        assert exc.status == 403
+        assert exc.restricted is True
+        assert "403" in str(exc)
+    else:
+        raise AssertionError("HTTP 403 was treated as a page")
+
+
+def test_explicit_proxy_does_not_fall_back_to_direct_or_ambient_proxy(monkeypatch):
+    monkeypatch.setenv("BETFAIR_EXCHANGE_PROXY", "http://betfair-proxy.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://ambient.example:9")
+    transport = ExchangeTransport()
+    session = transport.http()
+    assert transport.route == "proxy"
+    assert session.trust_env is False
+    assert session.proxies["https"] == "http://betfair-proxy.example:8080"
+    assert "ambient.example" not in str(session.proxies)
+    monkeypatch.delenv("BETFAIR_EXCHANGE_PROXY")
+    direct = ExchangeTransport()
+    direct_session = direct.http()
+    assert direct.route == "direct"
+    assert direct_session.trust_env is False
+    assert direct_session.proxies == {}
+
+
+def test_other_bookmaker_calculation_files_are_unchanged():
+    engine = Path("engine/arbitrage_detector.py").read_text(encoding="utf-8")
+    selector = Path("engine/best_odds_selector.py").read_text(encoding="utf-8")
+    back_lay = Path("prematch/back_lay.py").read_text(encoding="utf-8")
+    assert "betfair_exchange" not in engine
+    assert "betfair_exchange" not in selector
+    assert "betfair_exchange" not in back_lay
+    assert 'match.side != "LAY"' in selector
 
 
 def test_exchange_registration_does_not_start_the_valuebets_poller():

@@ -18,7 +18,6 @@ from parsers.betfair_exchange.constants import (
     LIVE_QUOTE_MAX_AGE_SECONDS,
     PREMATCH_INTERVAL_SECONDS,
     PREMATCH_QUOTE_MAX_AGE_SECONDS,
-    commission_rate,
     enabled,
 )
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError
@@ -27,6 +26,27 @@ from parsers.betfair_exchange.prices import PriceError, parse_prices
 
 def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _observation_notice(delayed: bool, virtual: bool) -> str | None:
+    if not delayed and not virtual:
+        return None
+    flags = []
+    if delayed:
+        flags.append("delayed")
+    if virtual:
+        flags.append("virtual")
+    label = " and ".join(flags)
+    return (
+        f"observational: {label} exchange data; raw back prices are published "
+        "for comparison and are not confirmed executable prices"
+    )
 
 
 def log(lane: str, message: str) -> None:
@@ -106,7 +126,14 @@ class ExchangeWorker:
             "markets_parsed": 0,
             "published": 0,
             "delayed": False,
+            "virtual": False,
+            "observational": False,
+            "notice": None,
             "currency": None,
+            "last_match_time": None,
+            "collected_at": None,
+            "data_age_seconds": None,
+            "route": "direct",
             "session": "not-started",
             "restricted": False,
         }
@@ -133,11 +160,7 @@ class ExchangeWorker:
 
     def get_matches(self):
         limit = LIVE_QUOTE_MAX_AGE_SECONDS if self.in_play else PREMATCH_QUOTE_MAX_AGE_SECONDS
-        return self._book.publishable(
-            commission_rate(),
-            want_inplay=self.in_play,
-            max_age_seconds=limit,
-        )
+        return self._book.publishable(want_inplay=self.in_play, max_age_seconds=limit)
 
     def get_status(self) -> dict:
         with self._status_lock:
@@ -170,6 +193,7 @@ class ExchangeWorker:
             self._status["markets_discovered"] = len(markets)
             self._status["event_count"] = len({market.event_id for market in markets})
             self._status["session"] = "public-readonly"
+            self._status["route"] = getattr(self._transport, "route", "direct")
             self._status["error"] = None
         log(
             self.lane,
@@ -205,27 +229,40 @@ class ExchangeWorker:
     def _succeed(self, failed: int = 0) -> None:
         snap = self._book.snapshot()
         published = len(self.get_matches())
+        now = datetime.now(timezone.utc)
+        age = None
+        if snap.collected_at is not None:
+            age = round((now - snap.collected_at).total_seconds(), 1)
+        notice = _observation_notice(snap.delayed, snap.virtual)
         with self._status_lock:
             self._status["status"] = "running"
             self._status["last_update_at"] = time.time()
             self._status["markets_parsed"] = snap.parsed
             self._status["published"] = published
             self._status["delayed"] = snap.delayed
+            self._status["virtual"] = snap.virtual
+            self._status["observational"] = notice is not None
+            self._status["notice"] = notice
             self._status["currency"] = snap.currency
+            self._status["last_match_time"] = _iso(snap.last_match_time)
+            self._status["collected_at"] = _iso(snap.collected_at)
+            self._status["data_age_seconds"] = age
+            self._status["route"] = getattr(self._transport, "route", "direct")
             self._status["consecutive_failures"] = 0
             self._status["consecutive_successes"] = self._status["consecutive_successes"] + 1
             if failed:
                 self._status["error"] = f"{failed} market(s) failed; successful markets were kept"
-            elif snap.delayed:
-                self._status["error"] = "delayed exchange data; not published as executable"
-            elif commission_rate() is None and snap.parsed:
-                self._status["error"] = "commission is not configured; back prices were not published"
             else:
                 self._status["error"] = None
         log(
             self.lane,
             f"prices parsed={snap.parsed} published={published} "
-            f"delayed={snap.delayed} currency={snap.currency}",
+            f"delayed={snap.delayed} virtual={snap.virtual} "
+            f"route={self._status['route']} currency={snap.currency} "
+            f"collected={self._status['collected_at']} "
+            f"last_match={self._status['last_match_time']} "
+            f"age={age}s"
+            + (f" notice={notice}" if notice else ""),
         )
 
     def _fail(self, message: str, restricted: bool = False) -> None:
@@ -233,6 +270,7 @@ class ExchangeWorker:
             self._status["status"] = "degraded"
             self._status["error"] = message
             self._status["restricted"] = restricted
+            self._status["route"] = getattr(self._transport, "route", "direct")
             self._status["session"] = "restricted" if restricted else self._status["session"]
             self._status["consecutive_failures"] = self._status["consecutive_failures"] + 1
             self._status["consecutive_successes"] = 0

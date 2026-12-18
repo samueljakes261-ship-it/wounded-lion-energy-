@@ -49,23 +49,15 @@ def enabled() -> bool:
 
 
 def app_key() -> str:
-    """Operator-supplied application key. The captured URL value is not stored."""
+    """Optional operator override. The page is the normal source of `_ak`."""
     return os.getenv("BETFAIR_EXCHANGE_APP_KEY", "").strip()
 
 
-def commission_rate() -> float | None:
-    """Explicit exchange commission on net winnings, as a fraction.
+def exchange_proxy() -> str | None:
+    """Explicit Betfair proxy. Ambient HTTP_PROXY is not a Betfair route."""
+    raw = os.getenv("BETFAIR_EXCHANGE_PROXY", "").strip()
+    return raw or None
 
-    There is no default. A missing or invalid value means back prices
-    are collected but not offered to the arbitrage engine.
-    """
-    raw = os.getenv("BETFAIR_EXCHANGE_COMMISSION", "").strip()
-    if not raw:
-        return None
-    try:
-        rate = float(raw)
-    except ValueError:
-        return None
-    if rate < 0 or rate >= 1:
-        return None
-    return rate
+
+def route_name() -> str:
+    return "proxy" if exchange_proxy() else "direct"

@@ -7,6 +7,7 @@ is the level the endpoint returned first; the list order is kept.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 
 class PriceError(ValueError):
@@ -39,6 +40,7 @@ class MarketBook:
     virtual: bool
     bet_delay: int | None
     total_matched: float | None
+    last_match_time: datetime | None = None
     runners: dict[int, RunnerBook] = field(default_factory=dict)
 
 
@@ -80,6 +82,7 @@ def parse_prices(payload) -> PricePayload:
                         virtual=node.get("isMarketDataVirtual") is True,
                         bet_delay=_int(state.get("betDelay")),
                         total_matched=_float(state.get("totalMatched")),
+                        last_match_time=_stamp(state.get("lastMatchTime")),
                         runners=_runner_books(node.get("runners")),
                     )
                 )
@@ -133,6 +136,20 @@ def _ladder(rows) -> list[Level]:
             continue
         levels.append(Level(price=price, size=size, level=index))
     return levels
+
+
+def _stamp(value) -> datetime | None:
+    """Parse Betfair's lastMatchTime. That clock is not our collection time."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _int(value) -> int | None:

@@ -20,6 +20,8 @@ from parsers.betfair_exchange.constants import (
     PAGE_URL,
     PRICE_HOST,
     app_key,
+    exchange_proxy,
+    route_name,
 )
 from parsers.betfair_exchange.urls import bymarket_url, facet_url, search_body
 
@@ -36,6 +38,7 @@ HEADERS = {
     "Origin": PRICE_HOST,
     "Referer": PAGE_URL,
 }
+PAGE_HEADERS = {**HEADERS, "Accept": "text/html,application/xhtml+xml"}
 
 
 class FetchError(RuntimeError):
@@ -69,29 +72,64 @@ class ExchangeTransport:
         self._poster = poster
         self._page_getter = page_getter
         self._key: str | None = None
+        self._key_source = "unset"
         self.restricted = False
+        self._http: requests.Session | None = None
+        self._http_route: str | None = None
+        self._http_proxy: str | None = None
 
-    def resolve_key(self) -> str:
-        configured = app_key()
-        if configured:
-            self._key = configured
-            return configured
-        if self._key:
+    @property
+    def route(self) -> str:
+        return route_name()
+
+    def http(self) -> requests.Session:
+        """Direct session, unless BETFAIR_EXCHANGE_PROXY is set.
+
+        trust_env is off, so HTTP_PROXY and other bookmakers' proxies
+        are not borrowed and a configured proxy is not replaced by a
+        direct retry.
+        """
+        proxy = exchange_proxy()
+        route = "proxy" if proxy else "direct"
+        if self._http is not None and self._http_route == route and self._http_proxy == proxy:
+            return self._http
+        session = requests.Session()
+        session.trust_env = False
+        if proxy:
+            session.proxies.update({"http": proxy, "https": proxy})
+        self._http = session
+        self._http_route = route
+        self._http_proxy = proxy
+        return session
+
+    def resolve_key(self, *, refresh: bool = False) -> str:
+        if self._key and not refresh:
             return self._key
         text = self._read_page()
         found = discover_app_key(text)
-        if not found:
-            raise FetchError("application key was not on the exchange page", restricted=self.restricted)
-        self._key = found
-        return found
+        if found:
+            self._key = found
+            self._key_source = "page"
+            return found
+        configured = app_key()
+        if configured:
+            self._key = configured
+            self._key_source = "env"
+            return configured
+        self._key = None
+        self._key_source = "missing"
+        raise FetchError(
+            "application key was not on the exchange page",
+            restricted=self.restricted,
+        )
 
     def discover(self, *, in_play_only: bool) -> dict:
-        key = self.resolve_key()
+        key = self.resolve_key(refresh=True)
         url = facet_url(key)
         body = search_body(in_play_only=in_play_only)
         if self._poster is not None:
             return self._poster(url, body)
-        response = requests.post(url, json=body, headers=HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
+        response = self.http().post(url, json=body, headers=HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
         return _json_response(response)
 
     def prices(self, market_ids: list[str]) -> list[PriceBatch]:
@@ -116,7 +154,7 @@ class ExchangeTransport:
             if self._getter is not None:
                 body = self._getter(url)
             else:
-                response = requests.get(url, headers=HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
+                response = self.http().get(url, headers=HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
                 body = _json_response(response)
         except FetchError as exc:
             return PriceBatch(market_ids=market_ids, error=str(exc))
@@ -130,11 +168,11 @@ class ExchangeTransport:
         if self._page_getter is not None:
             return self._page_getter(PAGE_URL)
         try:
-            response = requests.get(PAGE_URL, headers=HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
+            response = self.http().get(PAGE_URL, headers=PAGE_HEADERS, timeout=HTTP_TIMEOUT_SECONDS)
         except Exception as exc:
             raise FetchError(type(exc).__name__) from exc
         text = response.text or ""
-        if response.status_code == 403 or "Restricted" in text[:800]:
+        if response.status_code == 403 or "Restricted" in text[:4000]:
             self.restricted = True
             raise FetchError(
                 f"exchange page HTTP {response.status_code}",

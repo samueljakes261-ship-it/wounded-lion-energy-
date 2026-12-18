@@ -1,8 +1,8 @@
 """Join the catalogue to the price ladders and decide what may be published.
 
-Delayed or virtual prices stay in the book for health. They are not
-turned into MatchOdds. Lay ladders are never written into the back
-odds the matcher compares.
+Delayed and virtual flags stay on the book and on the health card.
+During this observation phase they do not block raw back prices.
+Lay ladders are never written into the back odds the matcher compares.
 """
 
 from __future__ import annotations
@@ -33,13 +33,11 @@ class BookSnapshot:
     parsed: int = 0
     published: int = 0
     delayed: bool = False
+    virtual: bool = False
     currency: str | None = None
+    last_match_time: datetime | None = None
+    collected_at: datetime | None = None
     quotes: list[StoredMarket] = field(default_factory=list)
-
-
-def net_back_odds(price: float, commission: float) -> float:
-    """Decimal odds after commission is taken from the net winnings."""
-    return 1 + (price - 1) * (1 - commission)
 
 
 class ExchangeBook:
@@ -95,26 +93,35 @@ class ExchangeBook:
             rows = list(self._markets.values())
         parsed = [row for row in rows if row.book is not None and row.price_error is None]
         delayed = any(row.book.delayed for row in parsed if row.book is not None)
+        virtual = any(row.book.virtual for row in parsed if row.book is not None)
         currencies = {row.currency for row in parsed if row.currency}
+        last_match = None
+        collected = None
+        for row in parsed:
+            if row.book and row.book.last_match_time is not None:
+                if last_match is None or row.book.last_match_time > last_match:
+                    last_match = row.book.last_match_time
+            if row.collected_at is not None and (collected is None or row.collected_at > collected):
+                collected = row.collected_at
         return BookSnapshot(
             events=len({row.info.event_id for row in rows}),
             markets=len(rows),
             parsed=len(parsed),
             delayed=delayed,
+            virtual=virtual,
             currency=next(iter(currencies), self._currency),
+            last_match_time=last_match,
+            collected_at=collected,
             quotes=rows,
         )
 
     def publishable(
         self,
-        commission: float | None,
         *,
         want_inplay: bool,
         max_age_seconds: float | None = None,
     ) -> list[MatchOdds]:
-        """Back prices only, and only when they are not a delayed feed."""
-        if commission is None:
-            return []
+        """Raw best back prices. Delayed and virtual books stay eligible."""
         matches = []
         seen: set[str] = set()
         now = datetime.now(timezone.utc)
@@ -130,15 +137,13 @@ class ExchangeBook:
                     continue
             if stored.info.market_id in seen:
                 continue
-            if book.delayed or book.virtual:
-                continue
             if book.status != "OPEN" or stored.info.status not in {"OPEN", ""}:
                 continue
             if book.inplay != want_inplay:
                 continue
             if (stored.currency or self._currency) != CURRENCY:
                 continue
-            odds = _three_way(stored, book, commission)
+            odds = _three_way(stored, book)
             if odds is None:
                 continue
             seen.add(stored.info.market_id)
@@ -166,7 +171,7 @@ class ExchangeBook:
         return matches
 
 
-def _three_way(stored: StoredMarket, book: MarketBook, commission: float) -> tuple[float, float, float] | None:
+def _three_way(stored: StoredMarket, book: MarketBook) -> tuple[float, float, float] | None:
     prices = []
     for role in ("HOME", "DRAW", "AWAY"):
         info = runners_role(stored.info.runners, role)
@@ -178,8 +183,7 @@ def _three_way(stored: StoredMarket, book: MarketBook, commission: float) -> tup
         level = best_back(runner)
         if level is None:
             return None
-        net = net_back_odds(level.price, commission)
-        if net <= 1.01 or net >= 1000:
+        if level.price <= 1.01 or level.price >= 1000:
             return None
-        prices.append(round(net, 4))
+        prices.append(round(level.price, 4))
     return prices[0], prices[1], prices[2]
