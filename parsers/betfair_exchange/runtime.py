@@ -39,6 +39,9 @@ def stop_lanes() -> None:
     if _prematch is not None:
         _prematch.stop()
         _prematch = None
+    from parsers.betfair_exchange.chrome_session import stop_shared_chrome
+
+    stop_shared_chrome()
 
 
 def live_quotes():

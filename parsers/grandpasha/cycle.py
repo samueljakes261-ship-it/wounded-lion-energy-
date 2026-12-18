@@ -23,6 +23,7 @@ from parsers.grandpasha.urls import (
     describe_url,
     live_events_url,
     live_sports_url,
+    prematch_events_url,
     tournaments_by_group_url,
 )
 
@@ -77,6 +78,7 @@ class GroupResult:
 class PrematchCycle:
     groups: list[GroupResult]
     tournaments: list = field(default_factory=list)
+    polls: list[SportPoll] = field(default_factory=list)
 
 
 def decode_body(body: str, decryptor) -> object:
@@ -188,7 +190,69 @@ def run_prematch_cycle(transport, decryptor, group_ids: list[int]) -> PrematchCy
         )
         groups.append(GroupResult(group_id=group_id, ok=True, tournaments=parsed))
     log("PREMATCH", f"catalogue tournaments={len(tournaments)} groups={len(groups)}")
-    return PrematchCycle(groups=groups, tournaments=tournaments)
+    polls = _prematch_events(transport, decryptor, tournaments) if any(group.ok for group in groups) else []
+    return PrematchCycle(groups=groups, tournaments=tournaments, polls=polls)
+
+
+def _prematch_events(transport, decryptor, tournaments: list[dict]) -> list[SportPoll]:
+    """Prices for tournaments the catalogue says still have fixtures."""
+    targets = []
+    for row in tournaments:
+        try:
+            count = int(row.get("events") or 0)
+            tournament_id = int(row["tournament_id"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        sport_id = row.get("sport_id")
+        try:
+            sport_id = 1 if sport_id is None else int(sport_id)
+        except (TypeError, ValueError):
+            continue
+        if count <= 0 or sport_id != 1:
+            continue
+        targets.append((tournament_id, sport_id))
+    if not targets:
+        log("PREMATCH", "no football tournaments with events")
+        return []
+    urls = [prematch_events_url(tournament_id, sport_id) for tournament_id, sport_id in targets]
+    log("PREMATCH", f"poll start events tournaments={len(urls)}")
+    fetched = {item.url: item for item in transport.get_many(urls)}
+    polls = []
+    for (tournament_id, _sport_id), url in zip(targets, urls):
+        result = fetched.get(url) or FetchResult(url=url, error="missing response")
+        _log_http("PREMATCH", result, suffix=f"champ={tournament_id}")
+        poll = _poll_events("PREMATCH", tournament_id, result, decryptor, "prematch")
+        poll.key = ("champ", tournament_id)
+        polls.append(poll)
+    return polls
+
+
+def _event_list(decoded):
+    """Flat event list, or the nested CNT/CL/E catalogue some prematch calls return."""
+    if isinstance(decoded, list) or not isinstance(decoded, dict):
+        return decoded
+    nested = decoded.get("events") if isinstance(decoded.get("events"), list) else None
+    if nested is None and isinstance(decoded.get("data"), list):
+        nested = decoded.get("data")
+    if nested is not None:
+        return decoded
+    rows = []
+    for country in decoded.get("CNT") or []:
+        if not isinstance(country, dict):
+            continue
+        for competition in country.get("CL") or []:
+            if not isinstance(competition, dict):
+                continue
+            for event in competition.get("E") or []:
+                if not isinstance(event, dict):
+                    continue
+                row = dict(event)
+                row.setdefault("CN", competition.get("EGN") or competition.get("N"))
+                row.setdefault("CId", competition.get("Id"))
+                row.setdefault("ESN", competition.get("ESN") or decoded.get("EGN") or "Football")
+                row.setdefault("SN", competition.get("SN") or decoded.get("N") or "Futbol")
+                rows.append(row)
+    return rows or decoded
 
 
 def _poll_events(lane: str, sport_id: int, result: FetchResult, decryptor, feed: str) -> SportPoll:
@@ -197,7 +261,7 @@ def _poll_events(lane: str, sport_id: int, result: FetchResult, decryptor, feed:
         log(lane, f"sport={sport_id} decrypt=skipped parse=skipped reason={reason}")
         return SportPoll(sport_id=sport_id, ok=False, key=("sport", sport_id), error=reason)
     try:
-        decoded = decode_body(result.body, decryptor)
+        decoded = _event_list(decode_body(result.body, decryptor))
         parsed = parse_events(decoded, feed)
     except (DecodeError, ParseError, TypeError, ValueError) as exc:
         log(lane, f"sport={sport_id} decrypt/parse failed ({exc})")

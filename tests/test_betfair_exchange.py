@@ -270,6 +270,60 @@ def test_page_html_supplies_the_app_key_without_an_env_var(monkeypatch):
     ]
 
 
+def test_configured_app_key_skips_a_restricted_page(monkeypatch):
+    monkeypatch.setenv("BETFAIR_EXCHANGE_APP_KEY", "configuredkey")
+
+    def page(_url):
+        raise AssertionError("restricted page was fetched")
+
+    def poster(url, _body):
+        return {"url": url}
+
+    transport = ExchangeTransport(page_getter=page, poster=poster)
+    discovered = transport.discover(in_play_only=False)
+    assert "_ak=configuredkey" in discovered["url"]
+    assert transport._key_source == "env"
+
+
+def test_restricted_direct_lane_collects_through_chrome(monkeypatch):
+    class Direct:
+        route = "direct"
+
+        def discover(self, *, in_play_only):
+            raise FetchError("exchange page HTTP 403", restricted=True, status=403)
+
+        def prices(self, _market_ids):
+            return []
+
+    class Chrome:
+        route = "kolay90-chrome"
+
+        def discover(self, *, in_play_only):
+            return {
+                "attachments": {
+                    "markets": {},
+                    "events": {},
+                    "competitions": {},
+                    "eventTypes": {},
+                }
+            }
+
+        def prices(self, _market_ids):
+            return []
+
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.chrome_session.shared_chrome_transport",
+        lambda: Chrome(),
+    )
+    worker = ExchangeWorker("PREMATCH", transport=Direct(), interval=30, discovery_interval=0)
+    worker._cycle()
+    assert worker._transport.route == "kolay90-chrome"
+    worker._cycle()
+    status = worker.get_status()
+    assert status["error"] is None
+    assert status["status"] == "running"
+
+
 def test_restricted_page_reports_http_403():
     class Response:
         status_code = 403

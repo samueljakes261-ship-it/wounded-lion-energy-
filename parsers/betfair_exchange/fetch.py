@@ -104,19 +104,30 @@ class ExchangeTransport:
         return session
 
     def resolve_key(self, *, refresh: bool = False) -> str:
-        if self._key and not refresh:
-            return self._key
-        text = self._read_page()
-        found = discover_app_key(text)
-        if found:
-            self._key = found
-            self._key_source = "page"
-            return found
+        # The HTML page is geo-restricted from the VPS (HTTP 403) before
+        # any catalogue call. A configured key is the public `_ak` and
+        # does not need that page. A key already read from a page is
+        # kept when a later refresh is blocked.
         configured = app_key()
         if configured:
             self._key = configured
             self._key_source = "env"
             return configured
+        if self._key and not refresh:
+            return self._key
+        try:
+            text = self._read_page()
+        except FetchError:
+            if self._key:
+                return self._key
+            raise
+        found = discover_app_key(text)
+        if found:
+            self._key = found
+            self._key_source = "page"
+            return found
+        if self._key:
+            return self._key
         self._key = None
         self._key_source = "missing"
         raise FetchError(

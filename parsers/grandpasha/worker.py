@@ -60,6 +60,7 @@ class _Book:
         keep_ids: set[int] | None,
         started: float,
         cycle_id: int | None = None,
+        retain_keys: set | None = None,
     ) -> None:
         if (
             cycle_id is not None
@@ -113,6 +114,12 @@ class _Book:
                 # whose request failed keeps the previous rows until
                 # their collected_at goes stale in the engine.
                 if key not in keep and key not in failed_keys:
+                    self._parts.pop(key, None)
+                    self._part_cycle.pop(key, None)
+        if retain_keys is not None:
+            failed_keys = {poll.key for poll in failed}
+            for key in list(self._parts):
+                if key not in retain_keys and key not in failed_keys:
                     self._parts.pop(key, None)
                     self._part_cycle.pop(key, None)
         matches = _newest_rows(
@@ -239,6 +246,7 @@ class GrandpashaPrematchWorker:
         self._owned = None
         self._book = _Book("PREMATCH")
         self._catalogue: dict[int, list] = {}
+        self._cycle_id = 0
         self._lane = Lane(
             "PREMATCH",
             prematch_interval() if interval is None else interval,
@@ -293,15 +301,31 @@ class GrandpashaPrematchWorker:
             f"submit tournaments={len(self.catalogue())} "
             f"failed_groups={len(failed)} names={names}",
         )
-        self._book.publish([], None, started)
+        self._cycle_id += 1
+        retain = None
         if any(group.ok for group in cycle.groups):
+            # Successful tournaments replace their rows. A failed price
+            # request is kept by publish() until the next good response.
+            # A tournament that left the catalogue is dropped.
+            retain = {poll.key for poll in cycle.polls if poll.ok}
+        self._book.publish(
+            cycle.polls,
+            None,
+            started,
+            cycle_id=self._cycle_id,
+            retain_keys=retain,
+        )
+        if any(group.ok for group in cycle.groups):
+            event_failed = [poll for poll in cycle.polls if not poll.ok]
             with self._book._lock:
                 self._book._state["status"] = "running"
-                self._book._state["error"] = (
-                    None if not failed else f"{len(failed)} group(s) failed"
-                )
+                problems = []
+                if failed:
+                    problems.append(f"{len(failed)} group(s) failed")
+                if event_failed:
+                    problems.append(f"{len(event_failed)} tournament price request(s) failed")
+                self._book._state["error"] = "; ".join(problems) or None
                 self._book._state["last_update_at"] = time.time()
-                self._book._state["event_count"] = 0
                 self._book._state["consecutive_failures"] = 0
 
     def _own_transport(self):

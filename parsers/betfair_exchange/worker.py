@@ -113,6 +113,7 @@ class ExchangeWorker:
             LIVE_DISCOVERY_SECONDS if self.in_play else self._interval
         ) if discovery_interval is None else discovery_interval
         self._discovered_at = 0.0
+        self._chrome_attempted = False
         self._status = {
             "status": "stopped",
             "error": None,
@@ -176,9 +177,35 @@ class ExchangeWorker:
                 self._discovered_at = time.time()
             self._price()
         except FetchError as exc:
+            if exc.restricted and self._adopt_chrome():
+                log(self.lane, "exchange page restricted; collecting through Chrome")
+                return
             self._fail(str(exc), restricted=exc.restricted)
         except (CatalogueError, PriceError, TypeError, ValueError) as exc:
             self._fail(str(exc))
+
+    def _adopt_chrome(self) -> bool:
+        """Use the Kolay90 Chrome session after the datacenter IP is restricted.
+
+        One attempt per process. Chrome is not opened when it is not
+        already running. A later cycle uses the shared session.
+        """
+        if getattr(self._transport, "route", "") == "kolay90-chrome":
+            return False
+        if self._chrome_attempted:
+            return False
+        self._chrome_attempted = True
+        try:
+            from parsers.betfair_exchange.chrome_session import shared_chrome_transport
+
+            transport = shared_chrome_transport()
+        except Exception as exc:
+            log(self.lane, f"chrome fallback unavailable ({exc})")
+            return False
+        if transport is None:
+            return False
+        self._transport = transport
+        return True
 
     def _discover(self) -> None:
         payload = self._transport.discover(in_play_only=self.in_play)

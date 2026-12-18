@@ -220,6 +220,66 @@ def test_group_2348_decrypts_to_eight_tournaments(decryptor):
     assert worker.get_matches() == []
 
 
+def test_prematch_cycle_publishes_tournament_prices_and_keeps_a_failed_one(decryptor):
+    tournaments = (FIXTURES / "tournaments_group_2348.json").read_text(encoding="utf-8")
+    coming = {
+        "Id": 501,
+        "N": "Alpha United - Beta FC",
+        "PN": "",
+        "HT": "Alpha United",
+        "AT": "Beta FC",
+        "ESN": "Football",
+        "SN": "Futbol",
+        "ES": "Başlamadı",
+        "D": "2026-12-19T16:00:00Z",
+        "CId": 4261,
+        "CN": "Germany. Bundesliga",
+        "StakeTypes": [
+            {
+                "Id": 1,
+                "N": "Maç Sonucu",
+                "Stakes": [
+                    {"Id": 1, "N": "Ev sahibi kazanır", "SC": 1, "F": 2.1, "IsA": True, "A": None},
+                    {"Id": 2, "N": "X", "SC": 2, "F": 3.4, "IsA": True, "A": None},
+                    {"Id": 3, "N": "Deplasman kazanır", "SC": 3, "F": 3.2, "IsA": True, "A": None},
+                ],
+            }
+        ],
+    }
+    started = dict(coming)
+    started["Id"] = 502
+    started["ES"] = "1. Yarı"
+    started["HT"] = "Gamma United"
+    started["AT"] = "Delta FC"
+    body = json.dumps([coming, started])
+    transport = MapTransport(
+        {
+            "groupId=2348": tournaments,
+            "champId=4261": body,
+        }
+    )
+    cycle = run_prematch_cycle(transport, decryptor, [2348])
+    assert any(poll.ok and poll.key == ("champ", 4261) for poll in cycle.polls)
+    priced = [
+        match
+        for poll in cycle.polls
+        if poll.ok
+        for match in poll.matches
+        if match.market == "1X2"
+    ]
+    assert [(row.home_team, row.home_odds, row.feed_type) for row in priced] == [
+        ("Alpha United", 2.1, "prematch")
+    ]
+    worker = GrandpashaPrematchWorker(
+        transport=transport, decryptor=decryptor, groups=[2348], interval=999
+    )
+    worker._cycle()
+    assert any(match.event_id == "501" for match in worker.get_matches())
+    transport.mapping["champId=4261"] = FetchResult(url="", status=500, error="HTTP 500")
+    worker._cycle()
+    assert any(match.event_id == "501" for match in worker.get_matches())
+
+
 def test_discovery_tournament_ids_overlap_navigation_champs():
     rows = load_navigation()
     champs = championship_ids(rows)

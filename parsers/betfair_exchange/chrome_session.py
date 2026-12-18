@@ -307,6 +307,38 @@ class ChromeSession:
         return interpret_fetch(result)
 
 
+_shared_bridge = None
+_shared_lock = threading.Lock()
+_shared_failed = False
+
+
+def shared_chrome_transport():
+    """One Chrome session for both exchange lanes. None when Chrome is down."""
+    global _shared_bridge, _shared_failed
+    with _shared_lock:
+        if _shared_failed:
+            return None
+        if _shared_bridge is None:
+            bridge = ChromeBridge()
+            try:
+                bridge.start()
+            except Exception:
+                _shared_failed = True
+                raise
+            _shared_bridge = bridge
+        return _shared_bridge.transport()
+
+
+def stop_shared_chrome() -> None:
+    global _shared_bridge, _shared_failed
+    with _shared_lock:
+        bridge = _shared_bridge
+        _shared_bridge = None
+        _shared_failed = False
+    if bridge is not None:
+        bridge.stop()
+
+
 class ChromeBridge:
     """Playwright stays on one thread. Live and prematch wait their turn."""
 
