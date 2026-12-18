@@ -106,6 +106,28 @@ async def ingest_onwin_live(request: Request, authorization: str = Header(defaul
         raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
 
 
+@app.post("/betfair/live")
+def ingest_betfair_live(body: dict, authorization: str = Header(default="")):
+    """Accept Betfair live back prices from the PC collector."""
+    from parsers.betfair_exchange.remote_snapshot import IngestRejected, accept_remote_snapshot
+
+    try:
+        return accept_remote_snapshot("live", body, authorization)
+    except IngestRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+
+
+@app.post("/betfair/prematch")
+def ingest_betfair_prematch(body: dict, authorization: str = Header(default="")):
+    """Accept Betfair prematch back prices from the PC collector."""
+    from parsers.betfair_exchange.remote_snapshot import IngestRejected, accept_remote_snapshot
+
+    try:
+        return accept_remote_snapshot("prematch", body, authorization)
+    except IngestRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.reason) from exc
+
+
 @app.post("/onwin/prematch")
 async def ingest_onwin_prematch(request: Request, authorization: str = Header(default="")):
     """Accept OnWin prematch odds from the same Windows Chrome as live."""

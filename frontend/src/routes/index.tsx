@@ -572,15 +572,13 @@ function CollapseSection({
         type="button"
         data-testid={testId}
         aria-expanded={open}
+        aria-label={label}
         onClick={onToggle}
-        className="flex items-center gap-2 text-xs font-semibold tracking-wide text-blue-300 hover:text-blue-200"
+        className="wle-quiet-toggle"
       >
         <ChevronDown
-          className={`w-4 h-4 transition-transform duration-200 ${
-            open ? "rotate-180" : ""
-          }`}
+          className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
-        {label}
       </button>
       <div className={`wle-collapse ${open ? "is-open" : ""}`}>
         <div>
@@ -719,85 +717,7 @@ function Dashboard() {
   return (
     <div className="min-h-screen bg-black text-blue-200 p-4 sm:p-6">
       <div className="max-w-7xl mx-auto space-y-6">
-        <div className="flex items-center justify-between gap-4 flex-wrap">
-          <p className="text-sm text-blue-300/80">
-            {mode === "live" ? t(lang, "subtitleLive") : t(lang, "subtitlePrematch")}
-          </p>
-
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex rounded-md overflow-hidden border border-blue-900">
-              <button
-                type="button"
-                className={`px-3 py-1 text-sm font-semibold ${
-                  lang === "tr" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
-                }`}
-                onClick={() => setLang("tr")}
-              >
-                TR
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1 text-sm font-semibold ${
-                  lang === "en" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
-                }`}
-                onClick={() => setLang("en")}
-              >
-                EN
-              </button>
-            </div>
-
-            <div className="flex rounded-md overflow-hidden border border-blue-900">
-              <button
-                type="button"
-                className={`px-3 py-1 text-sm font-semibold ${
-                  mode === "live"
-                    ? "bg-blue-500 text-black"
-                    : "bg-black text-blue-300"
-                }`}
-                onClick={() => setMode("live")}
-              >
-                {t(lang, "live")}
-              </button>
-              <button
-                type="button"
-                className={`px-3 py-1 text-sm font-semibold ${
-                  mode === "prematch"
-                    ? "bg-blue-500 text-black"
-                    : "bg-black text-blue-300"
-                }`}
-                onClick={() => setMode("prematch")}
-              >
-                {t(lang, "prematch")}
-              </button>
-            </div>
-
-            <Button
-              variant="outline"
-              onClick={loadOpportunities}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={`w-4 h-4 mr-2 ${loading ? "animate-spin" : ""}`}
-              />
-              {t(lang, "scanAgain")}
-            </Button>
-          </div>
-        </div>
-
-        <div className="text-sm text-blue-300/70">
-          {lastUpdated
-            ? `${t(lang, "lastUpdated")}: ${lastUpdated.toLocaleTimeString()}`
-            : t(lang, "waiting")}
-        </div>
-
-        {collectorStatus?.engineMode === "prematch" ? (
-          <div className="text-sm text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-md px-3 py-2">
-            {lang === "tr"
-              ? "Maç öncesi hata ayıklama: canlı işçiler donduruldu. Sadece /opportunities?mode=prematch gösteriliyor."
-              : "Prematch debug: live workers are frozen. Showing /opportunities?mode=prematch only."}
-          </div>
-        ) : null}
-
+        <div className="wle-quiet-toggles">
         <CollapseSection
           open={healthOpen}
           onToggle={() => setHealthOpen((current) => !current)}
@@ -901,6 +821,86 @@ function Dashboard() {
           </CardContent>
         </Card>
         </CollapseSection>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <p className="text-sm text-blue-300/80">
+            {mode === "live" ? t(lang, "subtitleLive") : t(lang, "subtitlePrematch")}
+          </p>
+
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex rounded-md overflow-hidden border border-blue-900">
+              <button
+                type="button"
+                className={`px-3 py-1 text-sm font-semibold ${
+                  lang === "tr" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
+                }`}
+                onClick={() => setLang("tr")}
+              >
+                TR
+              </button>
+              <button
+                type="button"
+                className={`px-3 py-1 text-sm font-semibold ${
+                  lang === "en" ? "bg-blue-500 text-black" : "bg-black text-blue-300"
+                }`}
+                onClick={() => setLang("en")}
+              >
+                EN
+              </button>
+            </div>
+
+            <div className="flex rounded-md overflow-hidden border border-blue-900">
+              <button
+                type="button"
+                className={`px-3 py-1 text-sm font-semibold ${
+                  mode === "live"
+                    ? "bg-blue-500 text-black"
+                    : "bg-black text-blue-300"
+                }`}
+                onClick={() => setMode("live")}
+              >
+                {t(lang, "live")}
+              </button>
+              <button
+                type="button"
+                className={`px-3 py-1 text-sm font-semibold ${
+                  mode === "prematch"
+                    ? "bg-blue-500 text-black"
+                    : "bg-black text-blue-300"
+                }`}
+                onClick={() => setMode("prematch")}
+              >
+                {t(lang, "prematch")}
+              </button>
+            </div>
+
+            <Button
+              variant="outline"
+              onClick={loadOpportunities}
+              disabled={loading}
+            >
+              <RefreshCw
+                className={`w-4 h-4 mr-2 ${loading ? "animate-spin" : ""}`}
+              />
+              {t(lang, "scanAgain")}
+            </Button>
+          </div>
+        </div>
+
+        <div className="text-sm text-blue-300/70">
+          {lastUpdated
+            ? `${t(lang, "lastUpdated")}: ${lastUpdated.toLocaleTimeString()}`
+            : t(lang, "waiting")}
+        </div>
+
+        {collectorStatus?.engineMode === "prematch" ? (
+          <div className="text-sm text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-md px-3 py-2">
+            {lang === "tr"
+              ? "Maç öncesi hata ayıklama: canlı işçiler donduruldu. Sadece /opportunities?mode=prematch gösteriliyor."
+              : "Prematch debug: live workers are frozen. Showing /opportunities?mode=prematch only."}
+          </div>
+        ) : null}
 
         {loading && opportunities.length === 0 && !error ? (
           <Card className="wle-card shadow-none">

@@ -1681,10 +1681,20 @@ async def collect_opportunities(bankroll=1000):
         except Exception as exc:
             print(f"[GRANDPASHA LIVE] book was not readable ({type(exc).__name__})")
 
+    from parsers.betfair_exchange.remote_snapshot import live_feed as exchange_live_feed
+
     try:
-        matches.extend(live_quotes())
+        remote_exchange_live = exchange_live_feed(now_dt)
     except Exception as exc:
-        print(f"[EXCHANGE LIVE] book was not readable ({type(exc).__name__})")
+        print(f"[EXCHANGE LIVE] snapshot was not readable ({type(exc).__name__})")
+        remote_exchange_live = None
+    if remote_exchange_live is not None:
+        matches.extend(remote_exchange_live["matches"])
+    else:
+        try:
+            matches.extend(live_quotes())
+        except Exception as exc:
+            print(f"[EXCHANGE LIVE] book was not readable ({type(exc).__name__})")
 
     # Live pipeline must never ingest prematch MatchOdds even if a
     # worker handle were accidentally shared.
@@ -2045,6 +2055,10 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         prefer_remote_onwin,
         remote_is_fresh as onwin_prematch_fresh,
     )
+    from parsers.betfair_exchange.remote_snapshot import (
+        dashboard_receipt as exchange_receipt,
+        prematch_feed as exchange_prematch_feed,
+    )
 
     if (
         _betkanyon_prematch_worker is None
@@ -2055,6 +2069,7 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         and not prematch_running()
         and not remote_is_fresh(now_dt)
         and not onwin_prematch_fresh(now_dt)
+        and exchange_receipt("prematch", now_dt) is None
     ):
         return
 
@@ -2081,9 +2096,17 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         except Exception as exc:
             print(f"[GRANDPASHA PREMATCH] book was not readable ({type(exc).__name__})")
     try:
-        matches.extend(prematch_quotes())
+        remote_exchange = exchange_prematch_feed(now_dt)
     except Exception as exc:
-        print(f"[EXCHANGE PREMATCH] book was not readable ({type(exc).__name__})")
+        print(f"[EXCHANGE PREMATCH] snapshot was not readable ({type(exc).__name__})")
+        remote_exchange = None
+    if remote_exchange is not None:
+        matches.extend(remote_exchange["matches"])
+    else:
+        try:
+            matches.extend(prematch_quotes())
+        except Exception as exc:
+            print(f"[EXCHANGE PREMATCH] book was not readable ({type(exc).__name__})")
     matches = [
         match
         for match in matches
@@ -2561,6 +2584,44 @@ def _write_status(
     ex_pm_last = ex_pm_status.get("last_update_at")
     ex_live_age = (now - ex_live_last) if ex_live_last else None
     ex_pm_age = (now - ex_pm_last) if ex_pm_last else None
+    from parsers.betfair_exchange.remote_snapshot import dashboard_receipt as exchange_receipt
+
+    try:
+        exchange_live_receipt = exchange_receipt("live", now_dt)
+        exchange_pm_receipt = exchange_receipt("prematch", now_dt)
+    except Exception:
+        exchange_live_receipt = None
+        exchange_pm_receipt = None
+    if exchange_live_receipt is not None:
+        ex_live_status = dict(ex_live_status)
+        ex_live_status["status"] = "running"
+        ex_live_status["error"] = None
+        ex_live_status["last_update_at"] = now - exchange_live_receipt["age"]
+        ex_live_status["event_count"] = exchange_live_receipt["count"]
+        ex_live_status["published"] = exchange_live_receipt["count"]
+        ex_live_status["delayed"] = exchange_live_receipt["delayed"]
+        ex_live_status["virtual"] = exchange_live_receipt["virtual"]
+        ex_live_status["notice"] = exchange_live_receipt["notice"]
+        ex_live_status["observational"] = bool(exchange_live_receipt["notice"])
+        ex_live_status["route"] = exchange_live_receipt["route"]
+        ex_live_status["last_match_time"] = exchange_live_receipt["last_match_time"]
+        ex_live_status["collected_at"] = exchange_live_receipt["collected_at"]
+        ex_live_age = exchange_live_receipt["age"]
+    if exchange_pm_receipt is not None:
+        ex_pm_status = dict(ex_pm_status)
+        ex_pm_status["status"] = "running"
+        ex_pm_status["error"] = None
+        ex_pm_status["last_update_at"] = now - exchange_pm_receipt["age"]
+        ex_pm_status["event_count"] = exchange_pm_receipt["count"]
+        ex_pm_status["published"] = exchange_pm_receipt["count"]
+        ex_pm_status["delayed"] = exchange_pm_receipt["delayed"]
+        ex_pm_status["virtual"] = exchange_pm_receipt["virtual"]
+        ex_pm_status["notice"] = exchange_pm_receipt["notice"]
+        ex_pm_status["observational"] = bool(exchange_pm_receipt["notice"])
+        ex_pm_status["route"] = exchange_pm_receipt["route"]
+        ex_pm_status["last_match_time"] = exchange_pm_receipt["last_match_time"]
+        ex_pm_status["collected_at"] = exchange_pm_receipt["collected_at"]
+        ex_pm_age = exchange_pm_receipt["age"]
     from parsers.kolay90_prematch.snapshot import remote_collection_age
     from parsers.onwin.remote_snapshot import remote_collection_age as onwin_remote_age
 

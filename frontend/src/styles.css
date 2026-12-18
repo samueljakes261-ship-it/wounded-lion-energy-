@@ -218,6 +218,36 @@
   border-color: rgba(59, 130, 246, 0.28);
 }
 
+.wle-quiet-toggles {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.wle-quiet-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(147, 197, 253, 0.22);
+  cursor: pointer;
+}
+
+.wle-quiet-toggle:hover,
+.wle-quiet-toggle:focus-visible {
+  color: rgba(147, 197, 253, 0.72);
+}
+
+.wle-quiet-toggle svg {
+  width: 12px;
+  height: 12px;
+}
+
 .wle-collapse {
   display: grid;
   grid-template-rows: 0fr;
