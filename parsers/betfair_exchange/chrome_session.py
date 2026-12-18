@@ -7,27 +7,30 @@ tabs stay open, and Chrome is not closed.
 
 from __future__ import annotations
 
+import json
 import queue
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from parsers.betfair_exchange.constants import PAGE_URL
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, discover_app_key
 
 _FETCH = """
-async ({url, method, body}) => {
+async ({url, method, body, headers}) => {
   const response = await fetch(url, {
     method,
     credentials: "include",
-    headers: {
+    headers: Object.assign({
       "Accept": "application/json, text/plain, */*",
       "Content-Type": "application/json"
-    },
+    }, headers || {}),
     body: body == null ? undefined : JSON.stringify(body)
   });
   return {status: response.status, text: await response.text()};
 }
 """
+
+_HEADER_KEEP = {"accept", "content-type", "x-application", "accept-language"}
 
 
 _API_HOSTS = {"ero.betfair.ro", "scan-inbf.betfair.ro"}
@@ -51,6 +54,49 @@ def service_missing(html: str) -> bool:
     return "Service not Found" in text or "did not correspond to a service" in text
 
 
+def kept_headers(headers) -> dict:
+    if not isinstance(headers, dict):
+        return {}
+    kept = {}
+    for key, value in headers.items():
+        if str(key).lower() in _HEADER_KEEP and value:
+            kept[str(key)] = str(value)
+    return kept
+
+
+def facet_request(template_url, template_body, fallback_url, fallback_body, *, in_play_only: bool):
+    """Reuse the football page's own search, and only switch in-play."""
+    if not template_body:
+        return fallback_url, fallback_body
+    try:
+        body = json.loads(template_body) if isinstance(template_body, str) else json.loads(
+            json.dumps(template_body)
+        )
+    except (TypeError, json.JSONDecodeError):
+        return fallback_url, fallback_body
+    if not isinstance(body, dict):
+        return fallback_url, fallback_body
+    filt = body.get("filter")
+    if not isinstance(filt, dict):
+        filt = {}
+        body["filter"] = filt
+    filt["inPlayOnly"] = bool(in_play_only)
+    return template_url or fallback_url, body
+
+
+def bymarket_from_page(page_url: str, requested_url: str) -> str:
+    """Keep the page's currency and locale. Replace only the market ids."""
+    page = urlsplit(page_url or "")
+    requested = urlsplit(requested_url or "")
+    if not page.scheme or "bymarket" not in (page.path or ""):
+        return requested_url
+    page_query = dict(parse_qsl(page.query, keep_blank_values=True))
+    requested_query = dict(parse_qsl(requested.query, keep_blank_values=True))
+    if requested_query.get("marketIds"):
+        page_query["marketIds"] = requested_query["marketIds"]
+    return urlunsplit((page.scheme, page.netloc, page.path, urlencode(page_query), ""))
+
+
 def pick_betfair_page(pages):
     for page in pages:
         if betfair_host(getattr(page, "url", "") or ""):
@@ -70,8 +116,12 @@ def interpret_fetch(result) -> dict:
     if status == 429:
         raise FetchError("rate limited", status=429)
     if isinstance(status, int) and status >= 400 or restricted:
+        detail = " ".join(text.split())[:160]
+        message = f"HTTP {status}"
+        if detail and not detail.startswith("<"):
+            message = f"{message} {detail}"
         raise FetchError(
-            f"HTTP {status}",
+            message,
             restricted=restricted,
             status=status if isinstance(status, int) else None,
         )
@@ -94,6 +144,10 @@ class ChromeSession:
         self._opener = opener
         self._page = None
         self._seen: str | None = None
+        self._facet_url: str | None = None
+        self._facet_post: str | None = None
+        self._facet_headers: dict = {}
+        self._price_url: str | None = None
         self._connected = False
 
     def connect(self) -> None:
@@ -112,9 +166,18 @@ class ChromeSession:
         self._connected = True
 
     def _capture(self, request) -> None:
-        found = discover_app_key(getattr(request, "url", "") or "")
+        url = getattr(request, "url", "") or ""
+        method = (getattr(request, "method", "") or "").upper()
+        found = discover_app_key(url)
         if found:
             self._seen = found
+        post = getattr(request, "post_data", None)
+        if method == "POST" and "facet/v1/search" in url and post:
+            self._facet_url = url.split("#", 1)[0]
+            self._facet_post = post
+            self._facet_headers = kept_headers(getattr(request, "headers", None))
+        if "readonly/v1/bymarket" in url and "_ak=" in url:
+            self._price_url = url.split("#", 1)[0]
 
     def _scan(self) -> str | None:
         if self._seen:
@@ -171,11 +234,37 @@ class ChromeSession:
             self._page.wait_for_timeout(500)
         raise FetchError("application key was not on the exchange page")
 
+    def _wait_for_page_search(self) -> None:
+        if self._facet_post:
+            return
+        for _ in range(10):
+            if self._facet_post:
+                return
+            self._page.wait_for_timeout(500)
+
     def fetch_json(self, method: str, url: str, body) -> dict:
         if not self._connected:
             self.connect()
-        self.app_key()
-        result = self._page.evaluate(_FETCH, {"url": url, "method": method, "body": body})
+        key = self.app_key()
+        headers = {"X-Application": key}
+        send_body = body
+        if method == "POST" and "facet/v1/search" in url:
+            self._wait_for_page_search()
+            url, send_body = facet_request(
+                self._facet_url,
+                self._facet_post,
+                url,
+                body,
+                in_play_only=bool((body or {}).get("filter", {}).get("inPlayOnly")),
+            )
+            headers.update(self._facet_headers)
+            headers["X-Application"] = key
+        elif method == "GET" and self._price_url and "bymarket" in url:
+            url = bymarket_from_page(self._price_url, url)
+        result = self._page.evaluate(
+            _FETCH,
+            {"url": url, "method": method, "body": send_body, "headers": headers},
+        )
         if isinstance(result, dict):
             result = {**result, "url": url}
         return interpret_fetch(result)

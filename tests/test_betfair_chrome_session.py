@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 from parsers.betfair_exchange.chrome_session import (
     ChromeBridge,
     ChromeSession,
     betfair_host,
+    bymarket_from_page,
+    facet_request,
     interpret_fetch,
     pick_betfair_page,
 )
@@ -140,6 +144,95 @@ def test_service_not_found_body_is_not_treated_as_odds():
         assert "Service not Found" in str(exc)
     else:
         raise AssertionError("service page was accepted")
+
+
+def test_catalogue_search_reuses_the_page_request_and_sets_in_play():
+    template = {
+        "filter": {
+            "eventTypeIds": [1],
+            "contentGroup": {"language": "ro", "regionCode": "UK"},
+            "inPlayOnly": False,
+        },
+        "currencyCode": "RON",
+        "locale": "ro",
+    }
+    url, body = facet_request(
+        "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=fromchrome1&alt=json",
+        json.dumps(template),
+        "https://fallback.example/search",
+        {"filter": {"inPlayOnly": True, "contentGroup": {"regionCode": "RO"}}},
+        in_play_only=True,
+    )
+    assert url.startswith("https://scan-inbf.betfair.ro/")
+    assert body["filter"]["inPlayOnly"] is True
+    assert body["filter"]["contentGroup"]["regionCode"] == "UK"
+    assert body["currencyCode"] == "RON"
+
+
+def test_prices_keep_the_page_currency_and_swap_market_ids():
+    page = (
+        "https://ero.betfair.ro/www/sports/exchange/readonly/v1/bymarket"
+        "?_ak=fromchrome1&alt=json&currencyCode=RON&locale=ro&marketIds=1.1&types=MARKET_STATE"
+    )
+    requested = (
+        "https://ero.betfair.ro/www/sports/exchange/readonly/v1/bymarket"
+        "?_ak=other&currencyCode=GBP&locale=en&marketIds=1.2,1.3"
+    )
+    url = bymarket_from_page(page, requested)
+    assert "marketIds=1.2%2C1.3" in url or "marketIds=1.2,1.3" in url
+    assert "currencyCode=RON" in url
+    assert "locale=ro" in url
+    assert "currencyCode=GBP" not in url
+
+
+def test_session_sends_the_page_search_instead_of_the_rejected_body():
+    page = _Page(
+        "https://www.betfair.ro/exchange/plus/ro/fotbal-pariuri-1",
+        entries="https://scan-inbf.betfair.ro/search?_ak=fromchrome1",
+    )
+    sent = {}
+
+    def evaluate(script, arg=None):
+        if isinstance(script, str) and "fetch(" in script:
+            sent.update(arg or {})
+            return {"status": 200, "text": '{"attachments": {"markets": {}}}'}
+        return page.entries
+
+    page.evaluate = evaluate
+    session = ChromeSession(pages=[page], opener=lambda: page)
+    session.connect()
+    session._capture(
+        type(
+            "Request",
+            (),
+            {
+                "url": "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=fromchrome1&alt=json",
+                "method": "POST",
+                "post_data": json.dumps(
+                    {"filter": {"region": "keep-me", "inPlayOnly": False}, "locale": "ro"}
+                ),
+                "headers": {"content-type": "application/json", "cookie": "secret"},
+            },
+        )()
+    )
+    session.fetch_json(
+        "POST",
+        "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=fallback",
+        {"filter": {"inPlayOnly": True, "contentGroup": {"regionCode": "RO"}}},
+    )
+    assert sent["body"]["filter"]["inPlayOnly"] is True
+    assert sent["body"]["filter"]["region"] == "keep-me"
+    assert "cookie" not in {str(key).lower() for key in sent["headers"]}
+
+
+def test_http_400_keeps_a_short_reason():
+    try:
+        interpret_fetch({"status": 400, "text": '{"detail":{"errorcode":"DSC-0015"}}'})
+    except FetchError as exc:
+        assert exc.status == 400
+        assert "DSC-0015" in str(exc)
+    else:
+        raise AssertionError("400 was accepted")
 
 
 def test_local_transport_names_the_kolay90_chrome():

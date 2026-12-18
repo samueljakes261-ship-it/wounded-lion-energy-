@@ -34,23 +34,23 @@ def bymarket_url(app_key: str, market_ids: list[str]) -> str:
     return f"{PRICE_HOST}/www/sports/exchange/readonly/v1/bymarket?{query}"
 
 
+def _facet(kind: str, nxt: dict | None = None) -> dict:
+    node = {"type": kind, "maxValues": 0, "skipValues": 0}
+    if nxt is not None:
+        node["next"] = nxt
+    return node
+
+
 def search_body(*, in_play_only: bool) -> dict:
     """Football exchange match-odds search.
 
     The uploaded response nests EVENT_TYPE → EVENT → MARKET →
     COMPETITION and attaches runner roles. `inPlayOnly` is the filter
     on this same search that separates the in-play book. Locale and
-    currency match the captured bymarket request.
+    currency match the captured bymarket request. The content-group
+    region is UK: `RO` is not a region this search accepts.
     """
-    competition = {"type": "COMPETITION", "maxValues": 0, "skipValues": 0, "applyNextTo": 0}
-    market = {
-        "type": "MARKET",
-        "maxValues": 0,
-        "skipValues": 0,
-        "applyNextTo": 0,
-        "next": competition,
-    }
-    event = {"type": "EVENT", "maxValues": 0, "skipValues": 0, "applyNextTo": 0, "next": market}
+    event = _facet("EVENT", _facet("MARKET", _facet("COMPETITION")))
     return {
         "filter": {
             "marketBettingTypes": ["ODDS"],
@@ -58,20 +58,13 @@ def search_body(*, in_play_only: bool) -> dict:
             "marketTypeCodes": ["MATCH_ODDS"],
             "productTypes": ["EXCHANGE"],
             "selectBy": "RANK",
-            "contentGroup": {"language": LOCALE, "regionCode": "RO"},
+            "contentGroup": {"language": LOCALE, "regionCode": "UK"},
             "turnInPlayEnabled": True,
             "maxResults": 0,
             "inPlayOnly": bool(in_play_only),
         },
-        "facets": [
-            {
-                "type": "EVENT_TYPE",
-                "maxValues": 0,
-                "skipValues": 0,
-                "applyNextTo": 0,
-                "next": event,
-            }
-        ],
+        "facets": [_facet("EVENT_TYPE", event)],
+        "attachments": ["EVENT_TYPE", "COMPETITION", "EVENT", "MARKET"],
         "currencyCode": CURRENCY,
         "locale": LOCALE,
     }
