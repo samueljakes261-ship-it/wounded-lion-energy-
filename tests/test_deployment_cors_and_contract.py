@@ -38,6 +38,10 @@ CURRENT_VERCEL_ORIGIN = "https://wounded-lion-energy-jakes-samuels-projects.verc
 DEPLOYMENT_VERCEL_ORIGIN = (
     "https://wounded-lion-energy-g7f8qldxv-jakes-samuels-projects.vercel.app"
 )
+DASHBOARD_ORIGINS = (
+    "https://jwmarriotnbo.com",
+    "https://www.jwmarriotnbo.com",
+)
 LOCAL_DEV_ORIGINS = [
     "http://localhost:8080",
     "http://localhost:8081",
@@ -82,6 +86,14 @@ def test_cors_allows_a_deployment_url_for_the_same_project(client):
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == DEPLOYMENT_VERCEL_ORIGIN
+
+
+@pytest.mark.parametrize("origin", DASHBOARD_ORIGINS)
+def test_cors_allows_the_dashboard_domain(client, origin):
+    response = client.get("/opportunities", headers={"Origin": origin})
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
 
 
 def test_cors_allows_the_legacy_hyphenated_vercel_origin(client):

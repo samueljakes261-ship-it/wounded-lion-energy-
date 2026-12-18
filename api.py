@@ -32,6 +32,8 @@ app.add_middleware(
         "https://woundedlionenergy.vercel.app",
         "https://wounded-lion-energy.vercel.app",
         "https://wounded-lion-energy-jakes-samuels-projects.vercel.app",
+        "https://jwmarriotnbo.com",
+        "https://www.jwmarriotnbo.com",
         "http://localhost:8080",
         "http://localhost:8081",
         "http://127.0.0.1:8080",
