@@ -45,6 +45,16 @@ from betfair.config import (
     STALE_AFTER_SECONDS as BETFAIR_STALE_AFTER_SECONDS,
 )
 from betfair.worker import BetfairValuebetsWorker
+from parsers.betfair_exchange.runtime import (
+    live_quotes,
+    live_status,
+    prematch_quotes,
+    prematch_running,
+    prematch_status,
+    start_live_lane,
+    start_prematch_lane,
+    stop_lanes,
+)
 from prematch.mode import engine_mode_label, is_prematch_only
 from prematch.pipeline import (
     PREMATCH_CACHE_FILE,
@@ -895,6 +905,7 @@ def start_prematch_workers():
             "(set ONWIN_PREMATCH_BROWSER=1 to re-enable ZenRows). "
             "The VPS Chrome collector supplies OnWin prematch odds."
         )
+    starters.append(("Exchange prematch", start_prematch_lane))
     for name, starter in starters:
         try:
             starter()
@@ -929,6 +940,7 @@ def start_workers():
 
     if grandpasha_enabled():
         starters.append(("GrandPasha live", _get_grandpasha_live_worker))
+    starters.append(("Exchange live", start_live_lane))
     if onwin_live_enabled():
         starters.insert(0, ("OnWin", _get_onwin_handle))
     else:
@@ -1669,6 +1681,11 @@ async def collect_opportunities(bankroll=1000):
         except Exception as exc:
             print(f"[GRANDPASHA LIVE] book was not readable ({type(exc).__name__})")
 
+    try:
+        matches.extend(live_quotes())
+    except Exception as exc:
+        print(f"[EXCHANGE LIVE] book was not readable ({type(exc).__name__})")
+
     # Live pipeline must never ingest prematch MatchOdds even if a
     # worker handle were accidentally shared.
     matches = [
@@ -2035,6 +2052,7 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         and _kolay90_prematch_worker is None
         and _onwin_prematch_worker is None
         and _grandpasha_prematch_worker is None
+        and not prematch_running()
         and not remote_is_fresh(now_dt)
         and not onwin_prematch_fresh(now_dt)
     ):
@@ -2062,6 +2080,10 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
             matches.extend(_grandpasha_prematch_worker.get_matches())
         except Exception as exc:
             print(f"[GRANDPASHA PREMATCH] book was not readable ({type(exc).__name__})")
+    try:
+        matches.extend(prematch_quotes())
+    except Exception as exc:
+        print(f"[EXCHANGE PREMATCH] book was not readable ({type(exc).__name__})")
     matches = [
         match
         for match in matches
@@ -2405,6 +2427,27 @@ def _orbit_snapshot(
     return snap
 
 
+def _exchange_card(name, status_dict, age, now_dt, max_age=None):
+    alive = status_dict.get("status") == "running"
+    card = _collector_snapshot(
+        name,
+        status_dict.get("status"),
+        age,
+        alive,
+        status_dict,
+        now_dt,
+        max_age=MAX_ODDS_AGE_SECONDS if max_age is None else max_age,
+    )
+    card["marketsDiscovered"] = status_dict.get("markets_discovered", 0) or 0
+    card["marketsParsed"] = status_dict.get("markets_parsed", 0) or 0
+    card["published"] = status_dict.get("published", 0) or 0
+    card["delayed"] = bool(status_dict.get("delayed"))
+    card["currency"] = status_dict.get("currency")
+    card["session"] = status_dict.get("session")
+    card["lastDiscovery"] = _iso(status_dict.get("last_discovery_at"))
+    return card
+
+
 def _write_status(
     onwin_status, betkanyon_status, orbit_status,
     onwin_age, betkanyon_age, orbit_age,
@@ -2505,6 +2548,12 @@ def _write_status(
     gp_pm_last = gp_pm_status.get("last_update_at")
     gp_live_age = (now - gp_live_last) if gp_live_last else None
     gp_pm_age = (now - gp_pm_last) if gp_pm_last else None
+    ex_live_status = live_status()
+    ex_pm_status = prematch_status()
+    ex_live_last = ex_live_status.get("last_update_at")
+    ex_pm_last = ex_pm_status.get("last_update_at")
+    ex_live_age = (now - ex_live_last) if ex_live_last else None
+    ex_pm_age = (now - ex_pm_last) if ex_pm_last else None
     from parsers.kolay90_prematch.snapshot import remote_collection_age
     from parsers.onwin.remote_snapshot import remote_collection_age as onwin_remote_age
 
@@ -2677,6 +2726,16 @@ def _write_status(
                     else None
                 ),
                 gp_pm_status,
+                now_dt,
+                max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
+            ),
+            "betfair_exchange": _exchange_card(
+                "Betfair Exchange", ex_live_status, ex_live_age, now_dt
+            ),
+            "betfair_exchange_prematch": _exchange_card(
+                "Betfair Exchange Prematch",
+                ex_pm_status,
+                ex_pm_age,
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),
