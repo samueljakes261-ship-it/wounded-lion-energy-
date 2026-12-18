@@ -213,7 +213,125 @@ def test_group_2348_decrypts_to_eight_tournaments(decryptor):
     assert parsed[0]["events"] >= 0
 
 
-def test_prematch_poll_matches_live_and_keeps_a_failed_sport(decryptor, sports_body):
+def _stake(code, name, short, price, stake_id):
+    return {
+        "Id": stake_id,
+        "N": name,
+        "SN": short,
+        "SC": code,
+        "F": price,
+        "IsA": True,
+        "A": None,
+    }
+
+
+def test_prematch_championship_board_keeps_source_prices_in_any_order(decryptor):
+    """Captured Digitain prematch stake shape: SN 1/X/2, SC 1/2/3, price in F.
+
+    The live capture uses the long names instead of SN. Both must publish
+    the source prices, and a reversed array must not swap home and away.
+    """
+    home, draw, away = 2.7, 2.6, 3.45
+    ordered = {
+        "Id": 39483362,
+        "N": "Lanzhou Longyuan Athletic - Taian Tiankuang",
+        "HT": "Lanzhou Longyuan Athletic",
+        "AT": "Taian Tiankuang",
+        "ESN": "Football",
+        "SN": "Futbol",
+        "ES": "Başlamadı",
+        "D": "2026-07-29T11:30:00Z",
+        "CId": 18620,
+        "CN": "China. 2nd League",
+        "StakeTypes": [
+            {
+                "Id": 1,
+                "N": "Maç Sonucu",
+                "Stakes": [
+                    _stake(1, "1", "1", home, 6916837092),
+                    _stake(2, "X", "X", draw, 6916837090),
+                    _stake(3, "2", "2", away, 6916837091),
+                ],
+            }
+        ],
+    }
+    reversed_stakes = {
+        **ordered,
+        "Id": 39483363,
+        "StakeTypes": [
+            {
+                "Id": 1,
+                "N": "Maç Sonucu",
+                "Stakes": [
+                    _stake(3, "2", "2", away, 3),
+                    _stake(1, "1", "1", home, 1),
+                    _stake(2, "X", "X", draw, 2),
+                ],
+            }
+        ],
+    }
+    long_names = {
+        **ordered,
+        "Id": 43093983,
+        "HT": "Panathinaikos",
+        "AT": "Brighton",
+        "StakeTypes": [
+            {
+                "Id": 1,
+                "N": "Maç Sonucu",
+                "Stakes": [
+                    _stake(1, "Ev sahibi kazanır", None, 4.7, 11),
+                    _stake(2, "X", None, 3.9, 12),
+                    _stake(3, "Deplasman kazanır", None, 1.73, 13),
+                ],
+            }
+        ],
+    }
+    conflict = {
+        **ordered,
+        "Id": 9,
+        "StakeTypes": [
+            {
+                "Id": 1,
+                "N": "Maç Sonucu",
+                "Stakes": [
+                    _stake(3, "1", "1", 4.4, 21),
+                    _stake(2, "X", "X", draw, 22),
+                    _stake(1, "2", "2", 1.5, 23),
+                ],
+            }
+        ],
+    }
+    for event, expected in (
+        (ordered, (home, draw, away)),
+        (reversed_stakes, (home, draw, away)),
+        (long_names, (4.7, 3.9, 1.73)),
+        (
+            {
+                **ordered,
+                "StakeTypes": [
+                    {
+                        "Id": 1,
+                        "N": "Maç Sonucu",
+                        "Stakes": [
+                            _stake(1, "Kazanan1", "Kazanan1", home, 31),
+                            _stake(2, "X", "X", draw, 32),
+                            _stake(3, "Kazanan2", "Kazanan2", away, 33),
+                        ],
+                    }
+                ],
+            },
+            (home, draw, away),
+        ),
+    ):
+        parsed = parse_events([event], "prematch")
+        row = next(match for match in parsed["matches"] if match.market == "1X2")
+        assert (row.home_odds, row.draw_odds, row.away_odds) == expected
+        assert row.feed_type == "prematch"
+    assert parse_events([conflict], "prematch")["matches"] == []
+
+
+def test_prematch_poll_uses_the_championship_board(decryptor):
     coming = {
         "Id": 501,
         "N": "Alpha United - Beta FC",
@@ -244,31 +362,29 @@ def test_prematch_poll_matches_live_and_keeps_a_failed_sport(decryptor, sports_b
     started["HT"] = "Gamma United"
     started["AT"] = "Delta FC"
     body = json.dumps([coming, started])
-    transport = MapTransport(
-        {
-            "/prematch/sports?": sports_body,
-            "/prematch/geteventslistwithstaketypes?": body,
-        }
+    championships = [{"sport": 1, "country": 1230, "champ": 4261}]
+    transport = MapTransport({"champId=4261": body})
+    cycle = run_prematch_cycle(
+        transport, decryptor, group_ids=[], championships=championships
     )
-    cycle = run_prematch_cycle(transport, decryptor, [1])
-    assert cycle.sports_ok is True
-    assert 1 in cycle.sport_ids
-    assert any("/prematch/sports?" in url for url in transport.calls)
-    assert any("/prematch/geteventslistwithstaketypes?" in url for url in transport.calls)
-    assert not any("groupId=" in url or "champId=" in url for url in transport.calls)
-    football = next(poll for poll in cycle.polls if poll.sport_id == 1)
+    assert any("champId=4261" in url and "countryId=1230" in url for url in transport.calls)
+    assert not any("/prematch/sports?" in url for url in transport.calls)
+    football = next(poll for poll in cycle.polls if poll.key == ("champ", 4261))
     assert football.ok is True
-    assert football.key == ("sport", 1)
     priced = [match for match in football.matches if match.market == "1X2"]
-    assert [(row.home_team, row.home_odds, row.feed_type) for row in priced] == [
-        ("Alpha United", 2.1, "prematch")
+    assert [(row.home_team, row.home_odds, row.draw_odds, row.away_odds, row.feed_type) for row in priced] == [
+        ("Alpha United", 2.1, 3.4, 3.2, "prematch")
     ]
-    worker = GrandpashaPrematchWorker(transport=transport, decryptor=decryptor, interval=999)
+    worker = GrandpashaPrematchWorker(
+        transport=transport,
+        decryptor=decryptor,
+        interval=999,
+        groups=[],
+        championships=championships,
+    )
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
-    transport.mapping["/prematch/geteventslistwithstaketypes?"] = FetchResult(
-        url="", status=500, error="HTTP 500"
-    )
+    transport.mapping["champId=4261"] = FetchResult(url="", status=500, error="HTTP 500")
     worker._cycle()
     assert any(match.event_id == "501" for match in worker.get_matches())
 
@@ -329,7 +445,9 @@ def test_delayed_prematch_requests_do_not_stall_live_polls(capsys):
             window["end"] = time.monotonic()
             return [FetchResult(url=url, status=503, error="HTTP 503") for url in urls]
 
-    prematch = GrandpashaPrematchWorker(transport=SlowPrematch(), interval=30)
+    prematch = GrandpashaPrematchWorker(
+        transport=SlowPrematch(), interval=30, groups=[2348], championships=[]
+    )
     live = GrandpashaLiveWorker(transport=LiveTransport(), interval=0.05)
     prematch.start()
     live.start()

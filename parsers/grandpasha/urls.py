@@ -1,7 +1,8 @@
 """GrandPasha request URLs.
 
-Live and prematch use the same sports and event requests. Only the
-path prefix differs: `/live/` or `/prematch/`.
+Live reads one board per sport. Prematch pages are one championship
+at a time (`sport`, `country`, `champ`). The event request uses that
+championship id as `champId`.
 """
 
 from __future__ import annotations
@@ -57,12 +58,23 @@ def prematch_sports_url() -> str:
     return live_sports_url().replace("/live/sports?", "/prematch/sports?", 1)
 
 
-def prematch_events_url(sport_id: int) -> str:
-    """Same event query as live, on the prematch path."""
-    return live_events_url(sport_id).replace(
-        "/live/geteventslistwithstaketypes?",
-        "/prematch/geteventslistwithstaketypes?",
-        1,
+def prematch_events_url(
+    champ_id: int,
+    sport_id: int = 1,
+    country_id: int | None = None,
+) -> str:
+    """Prematch board for one captured championship.
+
+    The page URL carries `sport`, `country` and `champ`. `champ` is the
+    tournament id. The stake list matches the live event request.
+    """
+    extra = []
+    if country_id is not None:
+        extra.append(("countryId", str(int(country_id))))
+    extra.append(("champId", str(int(champ_id))))
+    return (
+        f"{_root()}/prematch/geteventslistwithstaketypes?"
+        f"{_event_query(sport_id, extra)}"
     )
 
 

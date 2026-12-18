@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from parsers.grandpasha.constants import (
     SITE,
     enabled,
+    group_ids,
     live_interval,
     prematch_interval,
 )
@@ -59,6 +60,7 @@ class _Book:
         keep_ids: set[int] | None,
         started: float,
         cycle_id: int | None = None,
+        keep_keys: set | None = None,
     ) -> None:
         if (
             cycle_id is not None
@@ -112,6 +114,12 @@ class _Book:
                 # whose request failed keeps the previous rows until
                 # their collected_at goes stale in the engine.
                 if key not in keep and key not in failed_keys:
+                    self._parts.pop(key, None)
+                    self._part_cycle.pop(key, None)
+        if keep_keys is not None:
+            failed_keys = {poll.key for poll in failed}
+            for key in list(self._parts):
+                if key not in keep_keys and key not in failed_keys:
                     self._parts.pop(key, None)
                     self._part_cycle.pop(key, None)
         matches = _newest_rows(
@@ -233,12 +241,20 @@ class GrandpashaLiveWorker:
 class GrandpashaPrematchWorker:
     """Live's poll, on the prematch paths, at the prematch interval."""
 
-    def __init__(self, transport=None, decryptor=None, interval: float | None = None):
+    def __init__(
+        self,
+        transport=None,
+        decryptor=None,
+        interval: float | None = None,
+        groups=None,
+        championships=None,
+    ):
         self._transport = transport
         self._decryptor = decryptor or GrandpashaDecryptor()
+        self._groups = list(groups) if groups is not None else group_ids()
+        self._championships = championships
         self._owned = None
         self._book = _Book("PREMATCH")
-        self._sport_ids = [1]
         self._cycle_id = 0
         self._lane = Lane(
             "PREMATCH",
@@ -274,11 +290,14 @@ class GrandpashaPrematchWorker:
         self._cycle_id += 1
         cycle_id = self._cycle_id
         transport = self._transport or self._own_transport()
-        cycle = run_prematch_cycle(transport, self._decryptor, self._sport_ids)
-        if cycle.sports_ok:
-            self._sport_ids = cycle.sport_ids
-        keep = set(cycle.sport_ids) if cycle.sports_ok else None
-        self._book.publish(cycle.polls, keep, started, cycle_id=cycle_id)
+        cycle = run_prematch_cycle(
+            transport,
+            self._decryptor,
+            self._groups,
+            self._championships,
+        )
+        keep = {poll.key for poll in cycle.polls}
+        self._book.publish(cycle.polls, None, started, cycle_id=cycle_id, keep_keys=keep or None)
 
     def _own_transport(self):
         if self._owned is None:

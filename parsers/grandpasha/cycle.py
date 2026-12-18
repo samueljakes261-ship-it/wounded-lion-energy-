@@ -14,8 +14,9 @@ from dataclasses import dataclass, field
 from parsers.grandpasha.catalogue import (
     CatalogueError,
     live_sport_ids,
+    load_navigation,
     parse_sports,
-    prematch_sport_ids,
+    parse_tournaments,
 )
 from parsers.grandpasha.decryptor import DecryptError
 from parsers.grandpasha.parser import ParseError, parse_events
@@ -25,7 +26,7 @@ from parsers.grandpasha.urls import (
     live_events_url,
     live_sports_url,
     prematch_events_url,
-    prematch_sports_url,
+    tournaments_by_group_url,
 )
 
 
@@ -100,18 +101,131 @@ def run_live_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> 
     )
 
 
-def run_prematch_cycle(transport, decryptor, sport_ids: list[int] | None = None) -> LiveCycle:
-    """Same poll as live. The paths are `/prematch/` and the feed keeps not-started fixtures."""
-    return _sport_cycle(
+def run_prematch_cycle(
+    transport,
+    decryptor,
+    group_ids: list[int] | None = None,
+    championships: list[dict] | None = None,
+) -> LiveCycle:
+    """Prematch prices for each captured championship.
+
+    `gettournamentsbygroupid` adds championships the site listed after
+    the captured navigation file. Each championship is then the same
+    event request the prematch page makes, with that champ id.
+    """
+    from parsers.grandpasha.constants import group_ids as default_groups
+
+    ids = []
+    for group_id in group_ids if group_ids is not None else default_groups():
+        number = int(group_id)
+        if number not in ids:
+            ids.append(number)
+    catalogue = _prematch_catalogue(transport, decryptor, ids)
+    rows = load_navigation() if championships is None else list(championships)
+    targets = _prematch_targets(rows, catalogue)
+    log(
         "PREMATCH",
-        transport,
-        decryptor,
-        sport_ids,
-        prematch_sports_url(),
-        prematch_events_url,
-        "prematch",
-        prematch_sport_ids,
+        f"championships={len(targets)} "
+        f"from_navigation={len(rows)} from_groups={len(catalogue)}",
     )
+    if not targets:
+        return LiveCycle(sports_ok=bool(catalogue) or bool(rows), sport_ids=[], polls=[])
+    urls = [
+        prematch_events_url(champ_id, sport_id, country_id)
+        for champ_id, (sport_id, country_id) in targets.items()
+    ]
+    log("PREMATCH", f"poll start events championships={len(urls)}")
+    fetched = {item.url: item for item in transport.get_many(urls)}
+    polls = []
+    for (champ_id, (sport_id, _country_id)), url in zip(targets.items(), urls):
+        result = fetched.get(url) or FetchResult(url=url, error="missing response")
+        _log_http("PREMATCH", result, suffix=f"champ={champ_id}")
+        poll = _poll_events("PREMATCH", champ_id, result, decryptor, "prematch")
+        poll.key = ("champ", champ_id)
+        poll.sport_id = sport_id
+        polls.append(poll)
+    published = sum(len(poll.matches) for poll in polls if poll.ok)
+    log(
+        "PREMATCH",
+        f"published={published} championships_ok="
+        f"{sum(1 for poll in polls if poll.ok)} "
+        f"championships_failed={sum(1 for poll in polls if not poll.ok)}",
+    )
+    return LiveCycle(
+        sports_ok=True,
+        sport_ids=sorted({sport_id for sport_id, _country in targets.values()}),
+        polls=polls,
+        sport_count=len({sport_id for sport_id, _country in targets.values()}),
+        championship_count=len(targets),
+    )
+
+
+def _prematch_catalogue(transport, decryptor, group_ids: list[int]) -> list[dict]:
+    if not group_ids:
+        return []
+    urls = [tournaments_by_group_url(group_id) for group_id in group_ids]
+    log("PREMATCH", f"poll start groups={','.join(str(group_id) for group_id in group_ids)}")
+    fetched = list(transport.get_many(urls))
+    if len(fetched) < len(urls):
+        fetched.extend(
+            FetchResult(url=url, error="missing response")
+            for url in urls[len(fetched):]
+        )
+    rows = []
+    seen = set()
+    for group_id, result in zip(group_ids, fetched):
+        _log_http("PREMATCH", result, suffix=f"group={group_id}")
+        if result.error or result.status != 200 or not result.body:
+            reason = result.error or ("empty body" if result.status == 200 else f"HTTP {result.status}")
+            log("PREMATCH", f"group={group_id} decrypt=skipped parse=skipped reason={reason}")
+            continue
+        try:
+            parsed = parse_tournaments(decode_body(result.body, decryptor))
+        except (DecodeError, CatalogueError, TypeError, ValueError) as exc:
+            log("PREMATCH", f"group={group_id} decrypt/parse failed ({exc})")
+            continue
+        fresh = 0
+        for row in parsed:
+            if row["tournament_id"] in seen:
+                continue
+            seen.add(row["tournament_id"])
+            rows.append(row)
+            fresh += 1
+        log("PREMATCH", f"group={group_id} decrypt=ok parse=ok tournaments={len(parsed)} new={fresh}")
+    return rows
+
+
+def _prematch_targets(navigation: list[dict], tournaments: list[dict]) -> dict[int, tuple]:
+    """champ id -> (sport id, country id or None). Football only."""
+    targets: dict[int, tuple] = {}
+    for row in navigation:
+        try:
+            sport_id = int(row["sport"])
+            champ_id = int(row["champ"])
+            country_id = int(row["country"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if sport_id != 1:
+            continue
+        targets[champ_id] = (sport_id, country_id)
+    for row in tournaments:
+        try:
+            sport_id = 1 if row.get("sport_id") is None else int(row["sport_id"])
+            champ_id = int(row["tournament_id"])
+            events = int(row.get("events") or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if sport_id != 1 or events <= 0:
+            continue
+        country = row.get("championship_id")
+        try:
+            country_id = int(country) if country is not None else None
+        except (TypeError, ValueError):
+            country_id = None
+        current = targets.get(champ_id)
+        if current is None or country_id is not None:
+            targets[champ_id] = (sport_id, country_id if country_id is not None else (current[1] if current else None))
+    return targets
 
 
 def _sport_cycle(
@@ -192,7 +306,12 @@ def _event_list(decoded):
 
 def _poll_events(lane: str, sport_id: int, result: FetchResult, decryptor, feed: str) -> SportPoll:
     if result.error or result.status != 200 or not result.body:
-        reason = result.error or f"HTTP {result.status}"
+        if result.error:
+            reason = result.error
+        elif not result.body and result.status == 200:
+            reason = "empty body"
+        else:
+            reason = f"HTTP {result.status}"
         log(lane, f"sport={sport_id} decrypt=skipped parse=skipped reason={reason}")
         return SportPoll(sport_id=sport_id, ok=False, key=("sport", sport_id), error=reason)
     try:

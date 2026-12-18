@@ -476,16 +476,24 @@ def _market_id(market: dict) -> int | None:
 
 
 def _result_side(stake: dict) -> str | None:
+    """HOME/DRAW/AWAY from the selection code and the short and long names.
+
+    Live stakes carry `N` (`Ev sahibi kazanır`, `X`, `Deplasman kazanır`)
+    and `SC` 1/2/3. Prematch stakes carry `SN` of `1`/`X`/`2` as well.
+    A code and a name that name different outcomes are not guessed.
+    """
     by_code = None
     try:
         if stake.get("SC") is not None:
             by_code = _RESULT_SIDES.get(int(stake.get("SC")))
     except (TypeError, ValueError):
         by_code = None
+    by_short = _result_name(stake.get("SN"))
     by_name = _result_name(stake.get("N"))
-    if by_code and by_name and by_code != by_name:
+    labels = {label for label in (by_code, by_short, by_name) if label}
+    if len(labels) != 1:
         return None
-    return by_code or by_name
+    return labels.pop()
 
 
 def _result_name(name) -> str | None:
@@ -493,9 +501,9 @@ def _result_name(name) -> str | None:
     compact = folded.replace(" ", "")
     if folded == "x" or folded.startswith("beraber") or compact in {"x", "draw"}:
         return "draw"
-    if folded.startswith("ev sahibi") or compact in {"1", "w1", "win1", "home"}:
+    if folded.startswith("ev sahibi") or compact in {"1", "w1", "win1", "home", "kazanan1"}:
         return "home"
-    if folded.startswith("deplasman") or compact in {"2", "w2", "win2", "away"}:
+    if folded.startswith("deplasman") or compact in {"2", "w2", "win2", "away", "kazanan2"}:
         return "away"
     return None
 
