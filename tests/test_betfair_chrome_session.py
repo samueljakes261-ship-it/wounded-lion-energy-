@@ -114,6 +114,20 @@ def test_api_host_page_is_replaced_with_the_exchange_website():
     assert PAGE_URL.startswith("https://www.betfair.ro/exchange/")
 
 
+def test_service_not_found_exchange_tab_is_sent_to_football():
+    page = _Page(
+        "https://www.betfair.ro/exchange/plus/",
+        html=(
+            "<title>Service not Found</title>"
+            "<b>The URL you specified did not correspond to a service.</b>"
+        ),
+    )
+    session = ChromeSession(pages=[page], opener=lambda: page)
+    session.connect()
+    assert session.app_key() == "fromchrome1"
+    assert page.url == "https://www.betfair.ro/exchange/plus/ro/fotbal-pariuri-1"
+
+
 def test_service_not_found_body_is_not_treated_as_odds():
     try:
         interpret_fetch(

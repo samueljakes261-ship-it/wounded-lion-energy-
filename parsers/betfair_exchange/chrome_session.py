@@ -64,7 +64,8 @@ def interpret_fetch(result) -> dict:
     status = result.get("status")
     text = result.get("text") or ""
     if service_missing(text):
-        raise FetchError("Betfair returned Service not Found for this address")
+        target = result.get("url") or "the Betfair request"
+        raise FetchError(f"Betfair returned Service not Found for {target}")
     restricted = status == 403 or "Restricted" in text[:4000]
     if status == 429:
         raise FetchError("rate limited", status=429)
@@ -149,19 +150,22 @@ class ChromeSession:
     def app_key(self) -> str:
         if not self._connected:
             self.connect()
-        if on_exchange_site(getattr(self._page, "url", "") or ""):
+        current = getattr(self._page, "url", "") or ""
+        # A tab already showing Service not Found is not a usable exchange
+        # page, even when its path contains /exchange/.
+        if on_exchange_site(current) and not service_missing(self._html()):
             found = self._scan()
             if found:
                 return found
-        else:
-            self._open_exchange()
+        self._open_exchange()
         for _ in range(40):
             found = self._scan()
             if found:
                 return found
             html = self._html()
             if service_missing(html):
-                raise FetchError("Betfair returned Service not Found for this address")
+                current = getattr(self._page, "url", "") or PAGE_URL
+                raise FetchError(f"Betfair returned Service not Found for {current}")
             if "Restricted" in html:
                 raise FetchError("exchange page restricted", restricted=True, status=403)
             self._page.wait_for_timeout(500)
@@ -172,6 +176,8 @@ class ChromeSession:
             self.connect()
         self.app_key()
         result = self._page.evaluate(_FETCH, {"url": url, "method": method, "body": body})
+        if isinstance(result, dict):
+            result = {**result, "url": url}
         return interpret_fetch(result)
 
 
