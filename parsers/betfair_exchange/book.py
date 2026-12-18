@@ -1,8 +1,10 @@
 """Join the catalogue to the price ladders and decide what may be published.
 
 Delayed and virtual flags stay on the book and on the health card.
-During this observation phase they do not block raw back prices.
-Lay ladders are never written into the back odds the matcher compares.
+During this observation phase they do not block raw prices.
+A market can publish two quotes: the best back and the best lay.
+The lay quote is a separate row with side LAY. It is never written
+into the back prices the matcher compares.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from datetime import datetime, timezone
 from models.match import MatchOdds
 from parsers.betfair_exchange.catalogue import MarketInfo, runners_role
 from parsers.betfair_exchange.constants import BOOKMAKER, CURRENCY
-from parsers.betfair_exchange.prices import MarketBook, best_back
+from parsers.betfair_exchange.prices import MarketBook, best_back, best_lay
 
 
 @dataclass
@@ -121,7 +123,11 @@ class ExchangeBook:
         want_inplay: bool,
         max_age_seconds: float | None = None,
     ) -> list[MatchOdds]:
-        """Raw best back prices. Delayed and virtual books stay eligible."""
+        """Best back and best lay. Delayed and virtual books stay eligible.
+
+        A missing ladder on one side omits that side only. The other
+        side is still published when its three runners are quoted.
+        """
         matches = []
         seen: set[str] = set()
         now = datetime.now(timezone.utc)
@@ -143,35 +149,36 @@ class ExchangeBook:
                 continue
             if (stored.currency or self._currency) != CURRENCY:
                 continue
-            odds = _three_way(stored, book)
-            if odds is None:
-                continue
             seen.add(stored.info.market_id)
-            home, draw, away = odds
-            matches.append(
-                MatchOdds(
-                    bookmaker=BOOKMAKER,
-                    competition=stored.info.competition,
-                    sport="football",
-                    market="1x2",
-                    home_team=stored.info.home,
-                    away_team=stored.info.away,
-                    home_odds=home,
-                    draw_odds=draw,
-                    away_odds=away,
-                    start_time=stored.info.kickoff,
-                    collected_at=stored.collected_at,
-                    side="BACK",
-                    feed_type="live" if want_inplay else "prematch",
-                    event_status="OPEN",
-                    in_play=want_inplay,
-                    event_id=str(stored.info.event_id),
+            for side, picker in (("BACK", best_back), ("LAY", best_lay)):
+                odds = _three_way(stored, book, picker)
+                if odds is None:
+                    continue
+                home, draw, away = odds
+                matches.append(
+                    MatchOdds(
+                        bookmaker=BOOKMAKER,
+                        competition=stored.info.competition,
+                        sport="football",
+                        market="1x2",
+                        home_team=stored.info.home,
+                        away_team=stored.info.away,
+                        home_odds=home,
+                        draw_odds=draw,
+                        away_odds=away,
+                        start_time=stored.info.kickoff,
+                        collected_at=stored.collected_at,
+                        side=side,
+                        feed_type="live" if want_inplay else "prematch",
+                        event_status="OPEN",
+                        in_play=want_inplay,
+                        event_id=str(stored.info.event_id),
+                    )
                 )
-            )
         return matches
 
 
-def _three_way(stored: StoredMarket, book: MarketBook) -> tuple[float, float, float] | None:
+def _three_way(stored: StoredMarket, book: MarketBook, picker) -> tuple[float, float, float] | None:
     prices = []
     for role in ("HOME", "DRAW", "AWAY"):
         info = runners_role(stored.info.runners, role)
@@ -180,7 +187,7 @@ def _three_way(stored: StoredMarket, book: MarketBook) -> tuple[float, float, fl
         runner = book.runners.get(info.selection_id)
         if runner is None or runner.status != "ACTIVE":
             return None
-        level = best_back(runner)
+        level = picker(runner)
         if level is None:
             return None
         if level.price <= 1.01 or level.price >= 1000:

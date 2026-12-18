@@ -315,6 +315,21 @@ def test_live_back_lay_detector_still_finds_classic_hedge():
     assert home[0].lay_odds == 2.00
 
 
+def test_exchange_back_and_lay_pair_without_a_second_book():
+    matches = [
+        _odds("Betfair", "Arsenal", "Manchester Utd", 4.40, 5.80, 7.36, side="BACK"),
+        _odds("Betfair", "Arsenal", "Manchester Utd", 4.10, 5.40, 7.00, side="LAY"),
+    ]
+    opps = _detect(matches)
+    home = [item for item in opps if item.outcome == "HOME"]
+    assert len(home) == 1
+    assert home[0].back_bookmaker == "Betfair"
+    assert home[0].lay_bookmaker == "Betfair"
+    assert home[0].feed_type == "prematch"
+    assert home[0].back_odds == 4.40
+    assert home[0].lay_odds == 4.10
+
+
 def test_does_not_treat_orbit_lay_as_back():
     matches = [
         _odds("Orbit", "Home FC", "Away FC", 3.70, 3.20, 2.10, side="LAY"),

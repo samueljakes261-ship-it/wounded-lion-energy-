@@ -47,11 +47,20 @@ def parse_sports(data) -> list[dict]:
 
 def live_sport_ids(sports: list[dict]) -> list[int]:
     """Football plus every non-virtual sport that currently has in-play events."""
+    return _sport_ids(sports, "in_play")
+
+
+def prematch_sport_ids(sports: list[dict]) -> list[int]:
+    """Football plus every non-virtual sport that currently has fixtures not yet started."""
+    return _sport_ids(sports, "not_started")
+
+
+def _sport_ids(sports: list[dict], counter: str) -> list[int]:
     ids: list[int] = []
     for sport in sports:
         if _virtual(sport):
             continue
-        if sport["id"] == 1 or sport["in_play"] > 0:
+        if sport["id"] == 1 or sport.get(counter, 0) > 0:
             if sport["id"] not in ids:
                 ids.append(sport["id"])
     if 1 not in ids:

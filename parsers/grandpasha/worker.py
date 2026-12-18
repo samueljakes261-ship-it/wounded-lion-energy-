@@ -60,6 +60,7 @@ class _Book:
         keep_ids: set[int] | None,
         started: float,
         cycle_id: int | None = None,
+        keep_keys: set | None = None,
     ) -> None:
         if (
             cycle_id is not None
@@ -113,6 +114,12 @@ class _Book:
                 # whose request failed keeps the previous rows until
                 # their collected_at goes stale in the engine.
                 if key not in keep and key not in failed_keys:
+                    self._parts.pop(key, None)
+                    self._part_cycle.pop(key, None)
+        if keep_keys is not None:
+            failed_keys = {poll.key for poll in failed}
+            for key in list(self._parts):
+                if key not in keep_keys and key not in failed_keys:
                     self._parts.pop(key, None)
                     self._part_cycle.pop(key, None)
         matches = _newest_rows(
@@ -232,13 +239,23 @@ class GrandpashaLiveWorker:
 
 
 class GrandpashaPrematchWorker:
-    def __init__(self, transport=None, decryptor=None, interval: float | None = None, groups=None):
+    """Live's poll, on the prematch paths, at the prematch interval."""
+
+    def __init__(
+        self,
+        transport=None,
+        decryptor=None,
+        interval: float | None = None,
+        groups=None,
+        championships=None,
+    ):
         self._transport = transport
         self._decryptor = decryptor or GrandpashaDecryptor()
         self._groups = list(groups) if groups is not None else group_ids()
+        self._championships = championships
         self._owned = None
         self._book = _Book("PREMATCH")
-        self._catalogue: dict[int, list] = {}
+        self._cycle_id = 0
         self._lane = Lane(
             "PREMATCH",
             prematch_interval() if interval is None else interval,
@@ -248,9 +265,9 @@ class GrandpashaPrematchWorker:
 
     def start(self) -> None:
         if not enabled() and self._transport is None:
-            log("PREMATCH", "worker starting skipped; GRANDPASHA_ENABLED=0")
+            log("PREMATCH", "disabled (GRANDPASHA_ENABLED=0)")
             return
-        log("PREMATCH", f"worker starting entry={SITE} groups={self._groups}")
+        log("PREMATCH", f"worker starting entry={SITE}")
         self._lane.start()
 
     def stop(self) -> None:
@@ -268,41 +285,19 @@ class GrandpashaPrematchWorker:
     def _thread(self):
         return self._lane.thread
 
-    def catalogue(self) -> list[dict]:
-        rows = []
-        for group_rows in self._catalogue.values():
-            rows.extend(group_rows)
-        return rows
-
     def _cycle(self) -> None:
         started = time.monotonic()
+        self._cycle_id += 1
+        cycle_id = self._cycle_id
         transport = self._transport or self._own_transport()
-        cycle = run_prematch_cycle(transport, self._decryptor, self._groups)
-        failed = []
-        for group in cycle.groups:
-            if group.ok:
-                self._catalogue[group.group_id] = list(group.tournaments)
-            else:
-                failed.append(group)
-        names = ", ".join(
-            f"{row['tournament_id']}:{row['tournament_en'] or row['tournament']}"
-            for row in self.catalogue()
+        cycle = run_prematch_cycle(
+            transport,
+            self._decryptor,
+            self._groups,
+            self._championships,
         )
-        log(
-            "PREMATCH",
-            f"submit tournaments={len(self.catalogue())} "
-            f"failed_groups={len(failed)} names={names}",
-        )
-        self._book.publish([], None, started)
-        if any(group.ok for group in cycle.groups):
-            with self._book._lock:
-                self._book._state["status"] = "running"
-                self._book._state["error"] = (
-                    None if not failed else f"{len(failed)} group(s) failed"
-                )
-                self._book._state["last_update_at"] = time.time()
-                self._book._state["event_count"] = 0
-                self._book._state["consecutive_failures"] = 0
+        keep = {poll.key for poll in cycle.polls}
+        self._book.publish(cycle.polls, None, started, cycle_id=cycle_id, keep_keys=keep or None)
 
     def _own_transport(self):
         if self._owned is None:
