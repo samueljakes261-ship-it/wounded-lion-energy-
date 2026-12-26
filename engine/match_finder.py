@@ -51,7 +51,19 @@ class MatchFinder:
         buckets: dict[tuple, list[int]] = defaultdict(list)
         keys = []
         for index, match in enumerate(matches):
-            key = (self.matcher.same_event_key(match), arb_group_key(match))
+            # Block on sport, feed, market family, and the first token
+            # of each team. Similarity then decides the pairing inside
+            # those blocks. A 3-character prefix is no longer the key,
+            # but a full-sport scan is avoided.
+            sport = (match.sport or "").lower()
+            if sport == "soccer":
+                sport = "football"
+            feed = getattr(match, "feed_type", "live") or "live"
+            home = self.matcher.normalize_team(match.home_team).split()
+            away = self.matcher.normalize_team(match.away_team).split()
+            home_token = home[0] if home else ""
+            away_token = away[0] if away else ""
+            key = (sport, feed, arb_group_key(match), home_token, away_token)
             keys.append(key)
             buckets[key].append(index)
 
@@ -77,6 +89,8 @@ class MatchFinder:
                     continue
                 other = matches[j]
                 if match.bookmaker == other.bookmaker:
+                    continue
+                if not self.matcher.is_same_event(match, other):
                     continue
                 event.add_match(other)
                 used.add(j)

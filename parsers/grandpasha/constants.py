@@ -34,9 +34,9 @@ LIVE_STAKES = (
     447974,
 )
 
-SITE = "https://grandpashabet9100.com/?btag=38644247_484946"
-LIVE_PAGE = "https://grandpashabet9100.com/tr/sport/live"
-PREMATCH_PAGE = "https://grandpashabet9100.com/tr/sport/pre-match/"
+SITE = "https://grandpashabet9101.com/?btag=38644247_484946"
+LIVE_PAGE = "https://grandpashabet9101.com/tr/sport/live"
+PREMATCH_PAGE = "https://grandpashabet9101.com/tr/sport/pre-match/"
 
 TARGET_OU_LINE = 2.5
 MIN_ODDS = 1.01

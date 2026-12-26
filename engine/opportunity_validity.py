@@ -133,3 +133,64 @@ def publish_recalculated(recalculated):
 def accept_snapshot(generation: int, latest: int) -> bool:
     """An older in-flight calculation must not overwrite a newer one."""
     return generation == latest
+
+
+def revalidate_prematch_opportunities(opportunities, matches):
+    """Drop prematch cards whose current quotes no longer form an arb.
+
+    Recalculates implied probability from the latest quote of each
+    leg's bookmaker for the same teams. The formula is unchanged
+    (1/home + 1/draw + 1/away). A card is removed when that sum is
+    no longer below 1, or when a required leg is missing or no longer
+    actionable. Live cards are not processed here.
+    """
+    from engine.matcher import EventMatcher
+
+    matcher = EventMatcher()
+    by_book = {}
+    for match in matches or []:
+        if (getattr(match, "feed_type", "prematch") or "prematch") != "prematch":
+            continue
+        by_book.setdefault(match.bookmaker.lower(), []).append(match)
+
+    kept = []
+    for opportunity in opportunities:
+        best = opportunity.result.best_odds
+        legs = (
+            ("home", best.home_match),
+            ("draw", best.draw_match),
+            ("away", best.away_match),
+        )
+        prices = []
+        valid = True
+        for outcome, original in legs:
+            latest = _latest_quote(matcher, by_book.get(original.bookmaker.lower(), []), original)
+            if latest is None or not quote_is_actionable(latest):
+                valid = False
+                break
+            price = getattr(latest, f"{outcome}_odds")
+            if price is None or price <= 1.0:
+                valid = False
+                break
+            prices.append(price)
+        if not valid or len(prices) != 3:
+            continue
+        implied = sum(1.0 / p for p in prices)
+        if implied >= 1.0:
+            continue
+        kept.append(opportunity)
+    return kept
+
+
+def _latest_quote(matcher, candidates, original):
+    """Most recent actionable quote from the same bookmaker and teams."""
+    best = None
+    best_time = None
+    for match in candidates:
+        if not matcher.is_same_event(original, match):
+            continue
+        collected = getattr(match, "collected_at", None)
+        if best is None or (collected is not None and (best_time is None or collected > best_time)):
+            best = match
+            best_time = collected
+    return best

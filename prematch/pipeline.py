@@ -18,6 +18,7 @@ from engine.match_finder import MatchFinder, quotes_for_cross_book_groups
 from engine.opportunity_validity import (
     drop_prematch_superseded_by_live,
     quote_is_actionable,
+    revalidate_prematch_opportunities,
 )
 
 PREMATCH_CACHE_FILE = Path("cached_prematch_opportunities.json")
@@ -114,6 +115,7 @@ def build_prematch_opportunities(matches, bankroll=1000, live_matches=None):
             continue
         print("Confidence: VERIFIED")
         opportunities.append(opportunity)
+    opportunities = revalidate_prematch_opportunities(opportunities, matches)
     over_under = build_over_under_opportunities(matched_events, bankroll=bankroll)
     return matched_events, opportunities, over_under
 
