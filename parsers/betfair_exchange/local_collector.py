@@ -17,7 +17,7 @@ import requests
 from dotenv import load_dotenv
 
 from parsers.betfair_exchange.chrome_session import ChromeBridge
-from parsers.betfair_exchange.constants import route_name
+from parsers.betfair_exchange.constants import lane_enabled, route_name
 from parsers.betfair_exchange.remote_snapshot import match_to_payload
 from parsers.betfair_exchange.worker import ExchangeWorker
 
@@ -190,23 +190,37 @@ def main() -> int:
     transport = bridge.transport()
     live = ExchangeWorker("LIVE", transport=transport)
     prematch = ExchangeWorker("PREMATCH", transport=transport)
-    live.start()
-    prematch.start()
+    # Lanes are independent. No live games must not stop prematch.
+    # Set BETFAIR_EXCHANGE_LIVE=0 to run prematch alone.
+    if lane_enabled("LIVE"):
+        live.start()
+    else:
+        _log("Live lane off (BETFAIR_EXCHANGE_LIVE=0); prematch runs alone")
+    if lane_enabled("PREMATCH"):
+        prematch.start()
+    else:
+        _log("Prematch lane off (BETFAIR_EXCHANGE_PREMATCH=0)")
     live_every = _interval("BETFAIR_EXCHANGE_LOCAL_LIVE_SECONDS", "5")
     prematch_every = _interval("BETFAIR_EXCHANGE_LOCAL_PREMATCH_SECONDS", "90")
+    live_on = lane_enabled("LIVE")
+    prematch_on = lane_enabled("PREMATCH")
     _log(
-        f"Posting live every {live_every:.0f}s and prematch every {prematch_every:.0f}s "
-        f"via {transport.route} to {live_ingest_url()}"
+        f"Posting "
+        f"{'live every ' + format(live_every, '.0f') + 's' if live_on else 'no live'} "
+        f"and "
+        f"{'prematch every ' + format(prematch_every, '.0f') + 's' if prematch_on else 'no prematch'} "
+        f"via {transport.route}"
     )
     next_prematch = 0.0
     try:
         while True:
             started = time.monotonic()
-            transmit(live.get_matches(), live_ingest_url(), live.get_status())
-            if time.time() >= next_prematch:
+            if live_on:
+                transmit(live.get_matches(), live_ingest_url(), live.get_status())
+            if prematch_on and time.time() >= next_prematch:
                 transmit(prematch.get_matches(), prematch_ingest_url(), prematch.get_status())
                 next_prematch = time.time() + prematch_every
-            _sleep_remaining(started, live_every)
+            _sleep_remaining(started, live_every if live_on else prematch_every)
     finally:
         live.stop()
         prematch.stop()

@@ -50,6 +50,20 @@ def enabled() -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
+def lane_enabled(lane: str) -> bool:
+    """Each lane is independent. No live games must not stop prematch.
+
+    BETFAIR_EXCHANGE_LIVE=0 skips the in-play lane.
+    BETFAIR_EXCHANGE_PREMATCH=0 skips the prematch lane.
+    BETFAIR_EXCHANGE_ENABLED=0 still disables both.
+    """
+    if not enabled():
+        return False
+    name = "BETFAIR_EXCHANGE_LIVE" if lane.upper() == "LIVE" else "BETFAIR_EXCHANGE_PREMATCH"
+    value = os.getenv(name, "1").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 def app_key() -> str:
     """Optional operator override. The page is the normal source of `_ak`."""
     return os.getenv("BETFAIR_EXCHANGE_APP_KEY", "").strip()

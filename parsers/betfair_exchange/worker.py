@@ -18,7 +18,7 @@ from parsers.betfair_exchange.constants import (
     LIVE_QUOTE_MAX_AGE_SECONDS,
     PREMATCH_INTERVAL_SECONDS,
     PREMATCH_QUOTE_MAX_AGE_SECONDS,
-    enabled,
+    lane_enabled,
 )
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError
 from parsers.betfair_exchange.prices import PriceError, parse_prices
@@ -141,8 +141,11 @@ class ExchangeWorker:
         self._lane = Lane(lane, self._interval, self._cycle)
 
     def start(self) -> None:
-        if not enabled():
-            log(self.lane, "disabled (BETFAIR_EXCHANGE_ENABLED=0)")
+        if not lane_enabled(self.lane):
+            log(self.lane, f"disabled (BETFAIR_EXCHANGE_{self.lane}=0)")
+            with self._status_lock:
+                self._status["status"] = "stopped"
+                self._status["error"] = None
             return
         log(self.lane, f"worker starting interval={self._interval}s")
         with self._status_lock:
@@ -195,10 +198,13 @@ class ExchangeWorker:
             self._status["session"] = "public-readonly"
             self._status["route"] = getattr(self._transport, "route", "direct")
             self._status["error"] = None
-        log(
-            self.lane,
-            f"discovery events={self._status['event_count']} markets={len(markets)}",
-        )
+        if not markets and self.in_play:
+            log(self.lane, "no in-play markets; lane idle, prematch unaffected")
+        else:
+            log(
+                self.lane,
+                f"discovery events={self._status['event_count']} markets={len(markets)}",
+            )
 
     def _price(self) -> None:
         ids = self._book.market_ids()
