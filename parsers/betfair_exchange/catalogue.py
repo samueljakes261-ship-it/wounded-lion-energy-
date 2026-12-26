@@ -61,19 +61,16 @@ def parse_catalogue(payload) -> list[MarketInfo]:
         raise CatalogueError("facet response is not an object")
     attachments = payload.get("attachments")
     if not isinstance(attachments, dict):
-        # A valid empty search (nothing in-play) has no attachments
-        # object. That is an empty book, not a protocol error.
-        if payload.get("facets") is not None or payload.get("results") is not None:
-            return []
-        raise CatalogueError("facet response has no attachments")
+        # In-play with nothing on returns no attachments object.
+        # That is an empty book. Only a non-object body is an error.
+        return []
     markets = attachments.get("markets")
     events = attachments.get("events") or {}
     competitions = attachments.get("competitions") or {}
-    if not isinstance(markets, dict):
-        # Same case: the search succeeded but attached no markets.
-        if "markets" not in attachments:
-            return []
-        raise CatalogueError("facet response has no market attachments")
+    if not isinstance(markets, dict) or not markets:
+        # Present-but-null, a list, or an empty object: no markets
+        # to price. Prematch with a real markets dict is unchanged.
+        return []
 
     parsed: list[MarketInfo] = []
     seen: set[str] = set()
