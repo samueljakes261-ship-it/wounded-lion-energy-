@@ -122,7 +122,14 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
         try:
             response = requests.post(url, json=body, headers=headers, timeout=20)
         except requests.RequestException as exc:
-            _log(f"Betfair post failed ({type(exc).__name__}); retry {attempt}/3")
+            detail = str(exc)
+            if "SSL" in type(exc).__name__ or "SSL" in detail:
+                detail = (
+                    f"{type(exc).__name__}: certificate verification failed "
+                    f"talking to {url}. On this machine run "
+                    f"`python -m pip install --upgrade certifi` and retry."
+                )
+            _log(f"Betfair post failed ({detail}); retry {attempt}/3")
         else:
             detail = " ".join((response.text or "").split())[:180]
             if response.status_code == 200:
