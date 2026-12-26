@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 
 from parsers.grandpasha.constants import (
     SITE,
@@ -27,7 +28,9 @@ class _Book:
     def __init__(self, lane: str):
         self.lane = lane
         self._lock = threading.Lock()
-        self._parts: dict[int, list] = {}
+        self._parts: dict[tuple, list] = {}
+        self._part_cycle: dict[tuple, int] = {}
+        self._latest_cycle: int | None = None
         self._state = {
             "matches": [],
             "status": "starting",
@@ -51,11 +54,44 @@ class _Book:
         with self._lock:
             return dict(self._state)
 
-    def publish(self, polls, keep_ids: set[int] | None, started: float) -> None:
+    def publish(
+        self,
+        polls,
+        keep_ids: set[int] | None,
+        started: float,
+        cycle_id: int | None = None,
+    ) -> None:
+        if (
+            cycle_id is not None
+            and self._latest_cycle is not None
+            and cycle_id < self._latest_cycle
+        ):
+            log(
+                self.lane,
+                f"ignore stale cycle={cycle_id} current={self._latest_cycle}",
+            )
+            return
+        if cycle_id is not None:
+            self._latest_cycle = cycle_id
         ok = [poll for poll in polls if poll.ok]
         failed = [poll for poll in polls if not poll.ok]
         for poll in ok:
+            # A slower, earlier poll must not replace a sport board
+            # that a later poll has already published.
+            if (
+                cycle_id is not None
+                and poll.key in self._part_cycle
+                and cycle_id < self._part_cycle[poll.key]
+            ):
+                log(
+                    self.lane,
+                    f"ignore stale cycle={cycle_id} "
+                    f"key={poll.key} current={self._part_cycle[poll.key]}",
+                )
+                continue
             self._parts[poll.key] = list(poll.matches)
+            if cycle_id is not None:
+                self._part_cycle[poll.key] = cycle_id
             if poll.key and poll.key[0] == "sport":
                 covered = {
                     match.tournament_id
@@ -78,7 +114,10 @@ class _Book:
                 # their collected_at goes stale in the engine.
                 if key not in keep and key not in failed_keys:
                     self._parts.pop(key, None)
-        matches = [match for rows in self._parts.values() for match in rows]
+                    self._part_cycle.pop(key, None)
+        matches = _newest_rows(
+            [match for rows in self._parts.values() for match in rows]
+        )
         now = time.time()
         with self._lock:
             self._state["last_attempt_at"] = now
@@ -108,6 +147,31 @@ class _Book:
         )
 
 
+def _newest_rows(matches: list) -> list:
+    """One row per event, market and line. The newer collection wins."""
+    chosen = {}
+    order = []
+    for match in matches:
+        key = (getattr(match, "event_id", None), match.market, match.line)
+        current = chosen.get(key)
+        if current is None:
+            chosen[key] = match
+            order.append(key)
+            continue
+        if _collected(match) >= _collected(current):
+            chosen[key] = match
+    return [chosen[key] for key in order]
+
+
+def _collected(match) -> datetime:
+    stamp = getattr(match, "collected_at", None)
+    if isinstance(stamp, datetime):
+        if stamp.tzinfo is None:
+            return stamp.replace(tzinfo=timezone.utc)
+        return stamp
+    return datetime.min.replace(tzinfo=timezone.utc)
+
+
 class GrandpashaLiveWorker:
     def __init__(self, transport=None, decryptor=None, interval: float | None = None):
         self._transport = transport
@@ -115,6 +179,7 @@ class GrandpashaLiveWorker:
         self._owned = None
         self._book = _Book("LIVE")
         self._sport_ids = [1]
+        self._cycle_id = 0
         self._lane = Lane(
             "LIVE",
             live_interval() if interval is None else interval,
@@ -146,12 +211,14 @@ class GrandpashaLiveWorker:
 
     def _cycle(self) -> None:
         started = time.monotonic()
+        self._cycle_id += 1
+        cycle_id = self._cycle_id
         transport = self._transport or self._own_transport()
         cycle = run_live_cycle(transport, self._decryptor, self._sport_ids)
         if cycle.sports_ok:
             self._sport_ids = cycle.sport_ids
         keep = set(cycle.sport_ids) if cycle.sports_ok else None
-        self._book.publish(cycle.polls, keep, started)
+        self._book.publish(cycle.polls, keep, started, cycle_id=cycle_id)
 
     def _own_transport(self):
         if self._owned is None:
