@@ -90,14 +90,23 @@ def test_raw_back_prices_publish_when_delayed_and_virtual(monkeypatch):
     assert all(market.delayed and market.virtual for market in payload.markets)
     book.apply_prices(payload.markets, payload.currency, datetime.now(timezone.utc), set())
     published = book.publishable(want_inplay=False)
-    assert len(published) == 8
-    farul = next(match for match in published if match.event_id == "36438098")
-    assert farul.side == "BACK"
+    backs = [match for match in published if match.side == "BACK"]
+    lays = [match for match in published if match.side == "LAY"]
+    assert len(backs) == 8
+    # One captured market has no complete lay ladder. That side is omitted.
+    assert len(lays) == 7
+    assert len({match.event_id for match in backs} - {match.event_id for match in lays}) == 1
+    farul = next(match for match in backs if match.event_id == "36438098")
+    farul_lay = next(match for match in lays if match.event_id == "36438098")
     assert farul.bookmaker == "Betfair"
     assert farul.feed_type == "prematch"
+    assert farul_lay.feed_type == "prematch"
     assert farul.home_odds == 2.1
     assert farul.home_odds != 2.045
     assert farul.home_odds != 2.16
+    assert farul_lay.home_odds == 2.16
+    live = book.publishable(want_inplay=True)
+    assert live == []
     snap = book.snapshot()
     assert snap.delayed is True
     assert snap.virtual is True
@@ -105,7 +114,11 @@ def test_raw_back_prices_publish_when_delayed_and_virtual(monkeypatch):
     assert snap.last_match_time == max(stamps)
     monkeypatch.setenv("BETFAIR_EXCHANGE_COMMISSION", "0.05")
     again = book.publishable(want_inplay=False)
-    home = next(match.home_odds for match in again if match.event_id == "36438098")
+    home = next(
+        match.home_odds
+        for match in again
+        if match.event_id == "36438098" and match.side == "BACK"
+    )
     assert home == 2.1
 
 
@@ -133,7 +146,10 @@ def test_a_failed_batch_keeps_the_other_market():
     first = next(market for market in payload.markets if market.market_id == markets[0].market_id)
     book.apply_prices([first], "RON", datetime.now(timezone.utc), {markets[1].market_id})
     published = book.publishable(want_inplay=False)
-    assert [match.event_id for match in published] == [str(markets[0].event_id)]
+    backs = [match for match in published if match.side == "BACK"]
+    lays = [match for match in published if match.side == "LAY"]
+    assert [match.event_id for match in backs] == [str(markets[0].event_id)]
+    assert [match.event_id for match in lays] == [str(markets[0].event_id)]
     book.replace_catalogue(markets[:1])
     assert book.market_ids() == [markets[0].market_id]
     book.apply_prices(
@@ -150,7 +166,9 @@ def test_a_failed_batch_keeps_the_other_market():
         set(),
     )
     assert book.publishable(want_inplay=False, max_age_seconds=30) == []
-    assert len(book.publishable(want_inplay=False, max_age_seconds=300)) == 1
+    aged = book.publishable(want_inplay=False, max_age_seconds=300)
+    assert {match.side for match in aged} == {"BACK", "LAY"}
+    assert {match.event_id for match in aged} == {str(markets[0].event_id)}
 
 
 def test_duplicate_market_ids_collapse_and_malformed_payloads_fail():
@@ -233,9 +251,12 @@ def test_worker_shutdown_and_partial_price_failure():
     assert status["markets_parsed"] == 1
     assert "failed" in (status["error"] or "")
     matches = worker.get_matches()
-    assert len(matches) == 1
-    assert matches[0].side == "BACK"
-    assert matches[0].home_odds > 1
+    assert {match.side for match in matches} == {"BACK", "LAY"}
+    assert len({match.event_id for match in matches}) == 1
+    assert all(match.home_odds > 1 for match in matches)
+    assert next(match.home_odds for match in matches if match.side == "LAY") != next(
+        match.home_odds for match in matches if match.side == "BACK"
+    )
     assert status["delayed"] is True
     assert status["virtual"] is True
     assert status["observational"] is True
@@ -268,6 +289,89 @@ def test_page_html_supplies_the_app_key_without_an_env_var(monkeypatch):
         "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=frompage123&alt=json",
         "page",
     ]
+
+
+def test_configured_app_key_skips_a_restricted_page(monkeypatch):
+    monkeypatch.setenv("BETFAIR_EXCHANGE_APP_KEY", "configuredkey")
+
+    def page(_url):
+        raise AssertionError("restricted page was fetched")
+
+    def poster(url, _body):
+        return {"url": url}
+
+    transport = ExchangeTransport(page_getter=page, poster=poster)
+    discovered = transport.discover(in_play_only=False)
+    assert "_ak=configuredkey" in discovered["url"]
+    assert transport._key_source == "env"
+
+
+def test_restricted_direct_lane_collects_through_chrome(monkeypatch):
+    class Direct:
+        route = "direct"
+
+        def discover(self, *, in_play_only):
+            raise FetchError("exchange page HTTP 403", restricted=True, status=403)
+
+        def prices(self, _market_ids):
+            return []
+
+    class Chrome:
+        route = "kolay90-chrome"
+
+        def discover(self, *, in_play_only):
+            return {
+                "attachments": {
+                    "markets": {},
+                    "events": {},
+                    "competitions": {},
+                    "eventTypes": {},
+                }
+            }
+
+        def prices(self, _market_ids):
+            return []
+
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.chrome_session.shared_chrome_transport",
+        lambda: Chrome(),
+    )
+    worker = ExchangeWorker("PREMATCH", transport=Direct(), interval=30, discovery_interval=0)
+    worker._cycle()
+    assert worker._transport.route == "kolay90-chrome"
+    worker._cycle()
+    status = worker.get_status()
+    assert status["error"] is None
+    assert status["status"] == "running"
+
+
+def test_prematch_reuses_the_chrome_session_live_recovered(monkeypatch):
+    from parsers.betfair_exchange.fetch import reset_engine_transport
+
+    class Chrome:
+        route = "kolay90-chrome"
+
+        def discover(self, *, in_play_only):
+            return {"ok": in_play_only}
+
+        def prices(self, _market_ids):
+            return []
+
+    monkeypatch.setattr(
+        "parsers.betfair_exchange.chrome_session.shared_chrome_transport",
+        lambda: Chrome(),
+    )
+    reset_engine_transport()
+    live = ExchangeWorker("LIVE", interval=5)
+    prematch = ExchangeWorker("PREMATCH", interval=90)
+    try:
+        assert live._discovery_interval == 15
+        assert prematch._discovery_interval == 270
+        assert live._adopt_chrome() is True
+        assert prematch._transport.route == "kolay90-chrome"
+        assert prematch._transport.discover(in_play_only=False) == {"ok": False}
+    finally:
+        reset_engine_transport()
 
 
 def test_restricted_page_reports_http_403():

@@ -1,10 +1,9 @@
 """GrandPasha host, confirmed live query, and poll intervals.
 
 The live event URL and stake list come from a browser capture that
-decrypted into the live football board. Prematch championship ids come
-from the captured prematch page URLs. A prematch XHR is only used after
-a browser response decrypts into the known event list, or after the
-page itself requests that URL.
+decrypted into the live football board. Prematch uses those same
+requests on the `/prematch/` paths. The poll interval is the only
+difference between the two lanes.
 """
 
 from __future__ import annotations

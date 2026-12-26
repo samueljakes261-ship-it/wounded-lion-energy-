@@ -8,6 +8,7 @@ returns. The value captured in one browser URL is not stored here.
 from __future__ import annotations
 
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -66,6 +67,54 @@ def _chunks(ids: list[str], size: int):
         yield ids[offset : offset + step]
 
 
+class SharedTransport:
+    """One session for the live and prematch engine lanes.
+
+    When the direct page is restricted, the lane that recovers through
+    Chrome replaces this session. The other lane's next poll uses it.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._inner = ExchangeTransport()
+
+    def discover(self, *, in_play_only: bool) -> dict:
+        return self._current().discover(in_play_only=in_play_only)
+
+    def prices(self, market_ids: list[str]) -> list[PriceBatch]:
+        return self._current().prices(market_ids)
+
+    @property
+    def route(self) -> str:
+        return getattr(self._current(), "route", "direct")
+
+    def replace(self, transport) -> None:
+        with self._lock:
+            self._inner = transport
+
+    def _current(self):
+        with self._lock:
+            return self._inner
+
+
+_engine_slot: SharedTransport | None = None
+_engine_slot_lock = threading.Lock()
+
+
+def engine_transport() -> SharedTransport:
+    global _engine_slot
+    with _engine_slot_lock:
+        if _engine_slot is None:
+            _engine_slot = SharedTransport()
+        return _engine_slot
+
+
+def reset_engine_transport() -> None:
+    global _engine_slot
+    with _engine_slot_lock:
+        _engine_slot = None
+
+
 class ExchangeTransport:
     def __init__(self, getter=None, poster=None, page_getter=None, route: str | None = None):
         self._getter = getter
@@ -104,19 +153,30 @@ class ExchangeTransport:
         return session
 
     def resolve_key(self, *, refresh: bool = False) -> str:
-        if self._key and not refresh:
-            return self._key
-        text = self._read_page()
-        found = discover_app_key(text)
-        if found:
-            self._key = found
-            self._key_source = "page"
-            return found
+        # The HTML page is geo-restricted from the VPS (HTTP 403) before
+        # any catalogue call. A configured key is the public `_ak` and
+        # does not need that page. A key already read from a page is
+        # kept when a later refresh is blocked.
         configured = app_key()
         if configured:
             self._key = configured
             self._key_source = "env"
             return configured
+        if self._key and not refresh:
+            return self._key
+        try:
+            text = self._read_page()
+        except FetchError:
+            if self._key:
+                return self._key
+            raise
+        found = discover_app_key(text)
+        if found:
+            self._key = found
+            self._key_source = "page"
+            return found
+        if self._key:
+            return self._key
         self._key = None
         self._key_source = "missing"
         raise FetchError(
