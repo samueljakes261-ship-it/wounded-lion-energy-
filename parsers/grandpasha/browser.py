@@ -59,8 +59,11 @@ class GrandpashaSession:
         self.tab_status = {"live": "stopped", "prematch": "stopped"}
         self.tab_error = {"live": None, "prematch": None}
         self.challenge_since = {"live": None, "prematch": None}
+        self.frame_hosts = {"live": [], "prematch": []}
         self._last_challenge_hit = {"live": 0.0, "prematch": 0.0}
         self._last_challenge_log = {"live": 0.0, "prematch": 0.0}
+        self._seen_responses: set[int] = set()
+        self._context_bound = False
         self.reconnects = {"live": 0, "prematch": 0}
         self._last_recover = {"live": 0.0, "prematch": 0.0}
         self._playwright = None
@@ -103,7 +106,7 @@ class GrandpashaSession:
 
     def request_recover(self, feed: str) -> None:
         page = self.pages.get(feed)
-        if self.tab_status.get(feed) == "challenge":
+        if self.tab_status.get(feed) in {"challenge", "booting"}:
             return
         if (
             self.tab_status.get(feed) == "open"
@@ -133,6 +136,7 @@ class GrandpashaSession:
         card["page"] = self.page_urls.get(feed)
         card["last_navigation"] = self.last_navigation.get(feed)
         card["reconnect_count"] = self.reconnects.get(feed, 0)
+        card["frames"] = ",".join(self.frame_hosts.get(feed) or [])
         if self.tab_error.get(feed) and not card.get("error"):
             card["error"] = self.tab_error[feed]
         return card
@@ -228,6 +232,9 @@ class GrandpashaSession:
             if self.tab_status.get(feed) == "challenge":
                 self._poll_challenge(feed)
                 continue
+            if self.tab_status.get(feed) == "booting":
+                self._poll_sportsbook(feed)
+                continue
             healthy = (
                 self.tab_status.get(feed) == "open"
                 and page is not None
@@ -276,6 +283,9 @@ class GrandpashaSession:
         if self.tab_status.get(feed) == "challenge":
             self._poll_challenge(feed)
             return
+        if self.tab_status.get(feed) == "booting":
+            self._poll_sportsbook(feed)
+            return
         if page is not None and not _closed(page) and self.tab_status.get(feed) == "open":
             return
         self._last_recover[feed] = time.time()
@@ -313,6 +323,7 @@ class GrandpashaSession:
             if self._browser.contexts
             else self._browser.new_context()
         )
+        self._bind_context()
         log("BROWSER", f"attached to existing Chrome {endpoint}")
 
     def _ensure_tab(self, feed: str) -> None:
@@ -360,7 +371,37 @@ class GrandpashaSession:
         self.tab_error[feed] = None
         log(feed.upper(), f"tab open {url}")
 
+    def _bind_context(self) -> None:
+        if self._context_bound or self._context is None:
+            return
+        try:
+            self._context.on("response", self._on_context_response)
+            self._context_bound = True
+        except Exception:
+            self._context_bound = False
+
+    def _on_context_response(self, response) -> None:
+        feed = self._feed_for_response(response)
+        if feed is not None:
+            self._on_response(feed, response)
+
+    def _feed_for_response(self, response) -> str | None:
+        try:
+            page = response.frame.page
+        except Exception:
+            return None
+        for feed, owned in self.pages.items():
+            if owned is page:
+                return feed
+        return None
+
     def _on_response(self, feed: str, response) -> None:
+        if getattr(response, "_gp_seen", False):
+            return
+        try:
+            response._gp_seen = True
+        except Exception:
+            pass
         try:
             url = response.url or ""
         except Exception:
@@ -368,7 +409,7 @@ class GrandpashaSession:
         self._note_path(feed, url)
         if _challenge_url(url):
             self._mark_challenge(feed)
-        if is_odds_request(url) and self.tab_status.get(feed) == "challenge":
+        if is_odds_request(url) and self.tab_status.get(feed) in {"challenge", "booting"}:
             self._clear_challenge(feed)
         if not is_odds_request(url):
             return
@@ -395,20 +436,21 @@ class GrandpashaSession:
 
     def _note_path(self, feed: str, url: str) -> None:
         host = urlsplit(url).netloc.lower()
-        if "grndspr2.com" not in host and "grandpasha" not in host:
+        interesting = "grndspr2.com" in host or "grandpasha" in host or _challenge_url(url)
+        if not interesting:
             return
         path = urlsplit(url).path or "/"
         seen = self.seen_paths.setdefault(feed, [])
         if path in seen:
             return
         seen.append(path)
-        if len(seen) <= 12:
-            log(feed.upper(), f"page request {path}")
+        if "grndspr2.com" in host or _challenge_url(url) or len(seen) <= 8:
+            log(feed.upper(), f"page request {host}{path}")
 
     def _mark_challenge(self, feed: str) -> None:
         now = time.time()
         self._last_challenge_hit[feed] = now
-        if self.tab_status.get(feed) == "challenge":
+        if self.tab_status.get(feed) in {"challenge", "booting"}:
             return
         self.tab_status[feed] = "challenge"
         self.tab_error[feed] = None
@@ -432,10 +474,30 @@ class GrandpashaSession:
     def _clear_challenge(self, feed: str) -> None:
         if self.tab_status.get(feed) != "challenge":
             return
-        self.tab_status[feed] = "open"
+        self.tab_status[feed] = "booting"
         self.tab_error[feed] = None
         self.challenge_since[feed] = None
-        log(feed.upper(), "challenge cleared, intercepting")
+        log(feed.upper(), "challenge cleared, waiting for sportsbook frame")
+        self._poll_sportsbook(feed)
+
+    def _poll_sportsbook(self, feed: str) -> None:
+        page = self.pages.get(feed)
+        if page is None or _closed(page):
+            self.tab_status[feed] = "error"
+            self.tab_error[feed] = "tab closed while waiting for sportsbook"
+            return
+        hosts = _frame_hosts(page)
+        self.frame_hosts[feed] = hosts
+        if any("grndspr2" in host for host in hosts):
+            self.tab_status[feed] = "open"
+            self.tab_error[feed] = None
+            log(feed.upper(), f"sportsbook frame ready {','.join(hosts)}")
+            return
+        now = time.time()
+        if now - self._last_challenge_log.get(feed, 0.0) >= 15:
+            self._last_challenge_log[feed] = now
+            shown = ",".join(hosts) or "no frames"
+            log(feed.upper(), f"sportsbook frame not ready, tab left idle ({shown})")
 
     def _reuse_page(self, feed: str):
         """Use a GrandPasha tab already open in the shared Chrome."""
@@ -505,6 +567,27 @@ def _is_challenge(page) -> bool:
             title = ""
     lowered = title.lower()
     return any(marker in lowered for marker in ("just a moment", "cloudflare", "checking your browser", "bir dakika"))
+
+
+def _frame_hosts(page) -> list[str]:
+    frames = getattr(page, "frames", None)
+    if callable(frames):
+        try:
+            frames = frames()
+        except Exception:
+            return []
+    if not frames:
+        return []
+    hosts = []
+    for frame in frames:
+        try:
+            url = frame.url or ""
+        except Exception:
+            continue
+        host = urlsplit(url).netloc.lower()
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
 
 
 def _closed(page) -> bool:

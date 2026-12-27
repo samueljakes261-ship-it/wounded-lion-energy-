@@ -296,7 +296,7 @@ def _publish_browser(worker, feed: str) -> None:
     session = shared_session()
     try:
         session.ensure()
-        if session.tab_status.get(feed) not in {"open", "challenge"}:
+        if session.tab_status.get(feed) not in {"open", "challenge", "booting"}:
             session.request_recover(feed)
     except Exception as exc:
         log(feed.upper(), f"browser cycle failed ({type(exc).__name__})")
@@ -336,7 +336,7 @@ def _publish_browser(worker, feed: str) -> None:
     log(
         feed.upper(),
         f"tab={card.get('tab')} cdp={getattr(session, 'cdp', '') or '-'} "
-        f"url={card.get('page') or '-'} "
+        f"frames={card.get('frames') or '-'} url={card.get('page') or '-'} "
         f"intercepted={card.get('intercepted')} decrypted={card.get('decrypted')} "
         f"parsed={card.get('parsed')} events={card.get('event_count')} "
         f"match_odds={card.get('match_odds')} selections={card.get('selections')} "
