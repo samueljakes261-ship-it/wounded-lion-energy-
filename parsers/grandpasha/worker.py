@@ -335,7 +335,8 @@ def _publish_browser(worker, feed: str) -> None:
             state["status"] = "starting"
     log(
         feed.upper(),
-        f"tab={card.get('tab')} url={card.get('page') or '-'} "
+        f"tab={card.get('tab')} cdp={getattr(session, 'cdp', '') or '-'} "
+        f"url={card.get('page') or '-'} "
         f"intercepted={card.get('intercepted')} decrypted={card.get('decrypted')} "
         f"parsed={card.get('parsed')} events={card.get('event_count')} "
         f"match_odds={card.get('match_odds')} selections={card.get('selections')} "

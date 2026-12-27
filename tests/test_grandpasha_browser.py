@@ -440,3 +440,12 @@ def test_attached_grandpasha_capture_contains_match_odds():
         assert session.book("prematch").failed == 0
     finally:
         session.close()
+
+
+def test_production_attaches_to_remote_chrome_not_playwright():
+    from parsers.grandpasha.constants import cdp_endpoint
+
+    source = Path("parsers/grandpasha/browser.py").read_text(encoding="utf-8")
+    assert "chromium.launch" not in source
+    assert "connect_over_cdp" in source
+    assert cdp_endpoint() == "http://127.0.0.1:9224"

@@ -113,9 +113,23 @@ def browser_collection() -> bool:
     return mode not in {"http", "direct", "requests"}
 
 
+def cdp_port() -> int:
+    """DevTools port for GrandPasha's own Chrome. 9222 is Kolay90's."""
+    raw = os.getenv("GRANDPASHA_CDP_PORT", "9224").strip()
+    try:
+        port = int(raw)
+    except ValueError:
+        return 9224
+    return port if 1 <= port <= 65535 else 9224
+
+
+def cdp_endpoint() -> str:
+    """Remote Chrome to attach to. Playwright does not launch its own browser."""
+    explicit = (os.environ.get("GRANDPASHA_CDP_URL") or "").strip()
+    if explicit:
+        return explicit
+    return f"http://127.0.0.1:{cdp_port()}"
+
+
 def cdp_url() -> str:
-    return (
-        os.environ.get("GRANDPASHA_CDP_URL")
-        or os.environ.get("KOLAY90_CDP_URL")
-        or "http://127.0.0.1:9222"
-    ).strip()
+    return cdp_endpoint()

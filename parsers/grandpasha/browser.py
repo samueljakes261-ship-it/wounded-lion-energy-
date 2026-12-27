@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import os
 import queue
+import shutil
+import subprocess
 import threading
 import time
+import urllib.request
+from urllib.parse import urlsplit
 
-from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE
+from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE, cdp_endpoint
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
 from parsers.grandpasha.intercept import consume_body, is_odds_request
 from parsers.grandpasha.odds_book import OddsBook
@@ -63,6 +67,9 @@ class GrandpashaSession:
         self._context = None
         self._lock = threading.Lock()
         self._listeners: set[str] = set()
+        self.cdp = ""
+        self.seen_paths = {"live": [], "prematch": []}
+        self._chrome_proc = None
         self._commands: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -285,22 +292,18 @@ class GrandpashaSession:
             return
         from engine.sync_playwright_thread import start_sync_playwright
 
+        endpoint = cdp_endpoint()
+        self.cdp = endpoint
+        _ensure_remote_chrome(endpoint)
         playwright = start_sync_playwright()
         self._playwright = playwright
-        endpoint = (os.environ.get("GRANDPASHA_CDP_URL") or "").strip()
-        if endpoint:
-            self._browser = playwright.chromium.connect_over_cdp(endpoint)
-            self._context = (
-                self._browser.contexts[0]
-                if self._browser.contexts
-                else self._browser.new_context()
-            )
-            log("BROWSER", "attached to GRANDPASHA_CDP_URL")
-            return
-        headed = os.getenv("GRANDPASHA_HEADED", "0").strip().lower() in {"1", "true", "yes"}
-        self._browser = playwright.chromium.launch(headless=not headed)
-        self._context = self._browser.new_context()
-        log("BROWSER", f"launched chromium headless={not headed}")
+        self._browser = playwright.chromium.connect_over_cdp(endpoint)
+        self._context = (
+            self._browser.contexts[0]
+            if self._browser.contexts
+            else self._browser.new_context()
+        )
+        log("BROWSER", f"attached to remote Chrome {endpoint}")
 
     def _ensure_tab(self, feed: str) -> None:
         page = self.pages.get(feed)
@@ -347,6 +350,7 @@ class GrandpashaSession:
             url = response.url or ""
         except Exception:
             return
+        self._note_path(feed, url)
         if not is_odds_request(url):
             return
         try:
@@ -370,7 +374,20 @@ class GrandpashaSession:
             except Exception:
                 pass
 
+    def _note_path(self, feed: str, url: str) -> None:
+        host = urlsplit(url).netloc.lower()
+        if "grndspr2.com" not in host and "grandpasha" not in host:
+            return
+        path = urlsplit(url).path or "/"
+        seen = self.seen_paths.setdefault(feed, [])
+        if path in seen:
+            return
+        seen.append(path)
+        if len(seen) <= 12:
+            log(feed.upper(), f"page request {path}")
+
     def _stop_browser(self) -> None:
+        # Disconnect only. The remote Chrome keeps its profile and cookies.
         browser = self._browser
         playwright = self._playwright
         self._browser = None
@@ -386,6 +403,76 @@ class GrandpashaSession:
                 playwright.stop()
             except Exception:
                 pass
+
+
+def _ensure_remote_chrome(endpoint: str) -> None:
+    """Start GrandPasha's Chrome if that DevTools port is not already open."""
+    if _cdp_alive(endpoint):
+        log("BROWSER", f"remote Chrome already listening {endpoint}")
+        return
+    port = _port_of(endpoint)
+    binary = _chrome_binary()
+    if binary is None:
+        raise RuntimeError(f"no Chrome binary; start one on {endpoint}")
+    profile = os.environ.get("GRANDPASHA_CHROME_PROFILE") or os.path.join(
+        os.getcwd(), "runtime", "grandpasha-chrome"
+    )
+    os.makedirs(profile, exist_ok=True)
+    display = os.environ.get("DISPLAY") or os.environ.get("GRANDPASHA_DISPLAY") or ":97"
+    env = os.environ.copy()
+    env["DISPLAY"] = display
+    log("BROWSER", f"starting remote Chrome {binary} port={port} display={display}")
+    proc = subprocess.Popen(
+        [
+            binary,
+            f"--remote-debugging-port={port}",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-allow-origins=*",
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-dev-shm-usage",
+            "--disable-background-timer-throttling",
+            "--window-size=1280,900",
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if _cdp_alive(endpoint):
+            log("BROWSER", f"remote Chrome ready {endpoint}")
+            return
+        if proc.poll() is not None:
+            break
+        time.sleep(0.4)
+    raise RuntimeError(f"remote Chrome did not open {endpoint}")
+
+
+def _cdp_alive(endpoint: str) -> bool:
+    try:
+        with urllib.request.urlopen(endpoint.rstrip("/") + "/json/version", timeout=2) as response:
+            return getattr(response, "status", 200) == 200
+    except Exception:
+        return False
+
+
+def _port_of(endpoint: str) -> int:
+    port = urlsplit(endpoint).port
+    return int(port or 9224)
+
+
+def _chrome_binary() -> str | None:
+    explicit = (os.environ.get("GRANDPASHA_CHROME_BIN") or "").strip()
+    if explicit:
+        return explicit
+    for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 
 def _closed(page) -> bool:
