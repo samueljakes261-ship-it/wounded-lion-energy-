@@ -16,7 +16,7 @@ from parsers.grandpasha.constants import (
     live_interval,
     prematch_interval,
 )
-from parsers.grandpasha.cycle import run_odds_cycle
+from parsers.grandpasha.cycle import run_odds_cycle, run_prematch_championship_cycle, prematch_championship_ids
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
 from parsers.grandpasha.fetch import GrandpashaTransport
 from parsers.grandpasha.schedule import Lane, log
@@ -214,6 +214,7 @@ class GrandpashaPrematchWorker:
         self._owned = None
         self._book = _Book("PREMATCH")
         self._sport_ids = [1]
+        self._championship_ids = prematch_championship_ids()
         self._catalogue: dict[int, list] = {}
         self._lane = Lane(
             "PREMATCH",
@@ -253,9 +254,9 @@ class GrandpashaPrematchWorker:
     def _cycle(self) -> None:
         started = time.monotonic()
         transport = self._transport or self._own_transport()
-        cycle = run_odds_cycle("prematch", transport, self._decryptor, self._sport_ids)
-        if cycle.sports_ok:
-            self._sport_ids = cycle.sport_ids
+        cycle = run_prematch_championship_cycle(
+            transport, self._decryptor, self._championship_ids
+        )
         self._book.publish(cycle, started)
 
     def _own_transport(self):

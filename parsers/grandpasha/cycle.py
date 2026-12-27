@@ -1,9 +1,9 @@
 """Live and prematch collection cycles.
 
 Live discovers sports, then requests events for every in-play sport.
-Prematch discovers sports from the prematch catalogue, then requests
-events for every sport that has scheduled events. A failed sport is
-recorded and skipped; it does not discard results that already decrypted.
+Prematch loads the captured championship ids and requests each one from
+/prematch/geteventslist. An empty list means that championship has no
+matches right now. Live still requests in-play sports from the live path.
 
 The older group-catalogue function is kept so existing tournament
 fixtures can still be decoded. The worker uses the sports-and-events
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from parsers.grandpasha.catalogue import (
     CatalogueError,
     live_sport_ids,
+    load_navigation,
     parse_sports,
     parse_tournaments,
 )
@@ -29,6 +30,7 @@ from parsers.grandpasha.urls import (
     events_url,
     live_events_url,
     live_sports_url,
+    prematch_events_url,
     prematch_sports_url,
     tournaments_by_group_url,
 )
@@ -304,6 +306,101 @@ def _prematch_sport_ids(sports: list[dict]) -> list[int]:
     if 1 not in ids:
         ids.insert(0, 1)
     return ids
+
+
+def prematch_championship_ids() -> list[int]:
+    """Championship ids from the captured prematch navigation, stable order."""
+    ids: list[int] = []
+    for row in load_navigation():
+        champ = int(row["champ"])
+        if champ not in ids:
+            ids.append(champ)
+    return ids
+
+
+def _poll_championship(champ_id: int, result: FetchResult, decryptor) -> SportPoll:
+    """One prematch championship. An empty list is a successful empty book."""
+    poll = SportPoll(
+        sport_id=champ_id,
+        ok=False,
+        key=("sport", champ_id),
+        http_status=result.status,
+        body_bytes=result.bytes,
+        payload_found=_payload_present(result.body),
+        error=result.error,
+    )
+    if result.error:
+        log("PREMATCH", f"champ={champ_id} failed ({result.error})")
+        return poll
+    if not result.body or result.body.strip() in {"", "[]"}:
+        poll.ok = True
+        poll.parsed = True
+        log("PREMATCH", f"champ={champ_id} empty")
+        return poll
+    try:
+        data = decode_body(result.body, decryptor)
+        poll.decrypted = True
+    except DecodeError as exc:
+        poll.error = str(exc)
+        log("PREMATCH", f"champ={champ_id} decrypt failed ({exc})")
+        return poll
+    if data == [] or data is None:
+        poll.ok = True
+        poll.parsed = True
+        log("PREMATCH", f"champ={champ_id} empty")
+        return poll
+    try:
+        parsed = parse_events(data, "prematch")
+        poll.parsed = True
+    except (ParseError, TypeError, ValueError) as exc:
+        poll.error = str(exc)
+        log("PREMATCH", f"champ={champ_id} parse failed ({exc})")
+        return poll
+    poll.matches = list(parsed.get("matches") or [])
+    poll.events = int(parsed.get("events") or 0)
+    poll.markets = int(parsed.get("raw_markets") or 0)
+    poll.selections = int(parsed.get("raw_selections") or 0)
+    poll.championships = set(parsed.get("tournaments") or []) or {champ_id}
+    poll.complete_1x2, poll.home, poll.draw, poll.away = _count_1x2(poll.matches)
+    poll.ok = True
+    log(
+        "PREMATCH",
+        f"champ={champ_id} events={poll.events} markets={poll.markets} "
+        f"1x2={poll.complete_1x2} decrypt=ok parse=ok",
+    )
+    return poll
+
+
+def run_prematch_championship_cycle(
+    transport, decryptor, championship_ids: list[int] | None = None
+) -> OddsCycle:
+    """Poll every prematch championship. Live is not involved."""
+    ids = []
+    for champ_id in championship_ids or prematch_championship_ids():
+        number = int(champ_id)
+        if number not in ids:
+            ids.append(number)
+    urls = [prematch_events_url(champ_id) for champ_id in ids]
+    log(
+        "PREMATCH",
+        f"poll start championships={len(ids)} "
+        f"endpoint={describe_url(urls[0]) if urls else 'none'}",
+    )
+    fetched = {item.url: item for item in transport.get_many(urls)} if urls else {}
+    polls = []
+    for champ_id, url in zip(ids, urls):
+        result = fetched.get(url) or FetchResult(url=url, error="missing response")
+        _log_http("PREMATCH", result, suffix=f"champ={champ_id}")
+        polls.append(_poll_championship(champ_id, result, decryptor))
+    return OddsCycle(
+        mode="prematch",
+        sports_ok=bool(ids),
+        sport_ids=ids,
+        polls=polls,
+        sport_count=len(ids),
+        catalogue_status=polls[0].http_status if polls else 0,
+        catalogue_bytes=sum(poll.body_bytes for poll in polls),
+    )
 
 
 def run_odds_cycle(mode: str, transport, decryptor, sport_ids: list[int] | None = None) -> OddsCycle:

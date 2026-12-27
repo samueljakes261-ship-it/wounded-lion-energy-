@@ -72,6 +72,30 @@ def events_url(sport_id: int) -> str:
     return live_events_url(sport_id)
 
 
+# Stake types on the captured prematch geteventslist request. The last live
+# stake (447974) is not on that request and is not added here.
+PREMATCH_STAKE_TYPES = (1, 702, 3, 2533, 2, 2532, 313638, 313639, 37, 402315)
+
+
+def prematch_events_url(championship_id: int) -> str:
+    """Prematch events for one championship.
+
+    Captured shape: /prematch/geteventslist with champId, repeated
+    stakeTypes, and timeFilter=0. This is not the live events path.
+    """
+    pairs = [("champId", str(int(championship_id)))]
+    pairs.extend(("stakeTypes", str(stake)) for stake in PREMATCH_STAKE_TYPES)
+    pairs.extend(
+        (
+            ("timeFilter", "0"),
+            ("langId", LANG_ID),
+            ("partnerId", PARTNER_ID),
+            ("countryCode", COUNTRY_CODE),
+        )
+    )
+    return f"{_root()}/prematch/geteventslist?{urlencode(pairs)}"
+
+
 def tournaments_by_group_url(group_id: int, time_filter: int = 0) -> str:
     """Captured prematch discovery request. It does not include countryCode."""
     query = urlencode(

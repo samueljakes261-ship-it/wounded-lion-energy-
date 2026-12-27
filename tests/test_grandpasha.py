@@ -358,3 +358,26 @@ def test_http_batches_run_concurrently_and_do_not_open_tabs():
     assert len(starts) == 4
     assert elapsed < 0.45
     assert max(starts) - min(starts) < 0.15
+
+
+def test_prematch_championship_url_and_empty_book():
+    from parsers.grandpasha.cycle import run_prematch_championship_cycle
+    from parsers.grandpasha.urls import prematch_events_url
+
+    url = prematch_events_url(4484)
+    assert "/prematch/geteventslist?" in url
+    assert "champId=4484" in url
+    assert "stakeTypes=1&stakeTypes=702" in url
+    assert "timeFilter=0" in url
+    assert "/live/" not in url
+
+    class Transport:
+        def get_many(self, urls):
+            return [FetchResult(url=item, status=200, body="[]") for item in urls]
+
+    cycle = run_prematch_championship_cycle(Transport(), object(), [4484, 4486])
+    assert cycle.mode == "prematch"
+    assert cycle.sport_ids == [4484, 4486]
+    assert cycle.polls[0].ok is True
+    assert cycle.polls[0].events == 0
+    assert cycle.polls[0].matches == []
