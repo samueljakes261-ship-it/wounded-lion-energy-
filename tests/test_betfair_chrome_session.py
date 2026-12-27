@@ -265,3 +265,58 @@ def test_local_transport_names_the_kolay90_chrome():
     assert "ensure_local_chrome" in open(
         "parsers/betfair_exchange/local_collector.py", encoding="utf-8"
     ).read()
+
+
+def test_prematch_pages_are_opened_and_catalogues_merge():
+    from parsers.betfair_exchange.chrome_session import merge_facet_payloads
+    from parsers.betfair_exchange.constants import PREMATCH_PAGE_URLS
+
+    merged = merge_facet_payloads(
+        [
+            {"attachments": {"markets": {"1": {"marketId": "1"}}, "events": {"9": {}}}},
+            {"attachments": {"markets": {"2": {"marketId": "2"}}, "events": {"9": {"name": "keep"}}}},
+        ]
+    )
+    assert set(merged["attachments"]["markets"]) == {"1", "2"}
+    assert merged["attachments"]["events"]["9"] == {}
+
+    class PrematchPage(_Page):
+        def expect_response(self, _predicate, timeout=0):
+            class _Caught:
+                def __enter__(self_inner):
+                    return self_inner
+
+                def __exit__(self_inner, *args):
+                    return False
+
+                @property
+                def value(self_inner):
+                    return type(
+                        "Response",
+                        (),
+                        {
+                            "url": "https://scan-inbf.betfair.ro/facet/v1/search",
+                            "text": lambda self_text: json.dumps(
+                                {"attachments": {"markets": {str(self.url): {}}}}
+                            ),
+                        },
+                    )()
+
+            return _Caught()
+
+    opened = []
+
+    def opener():
+        page = PrematchPage("about:blank")
+        opened.append(page)
+        return page
+
+    session = ChromeSession(
+        pages=[_Page("https://www.betfair.ro/exchange/plus/en/football-betting-1")],
+        opener=opener,
+    )
+    session.connect()
+    count = session.open_prematch_tabs()
+    assert count == len(PREMATCH_PAGE_URLS)
+    assert [page.url for page in opened] == list(PREMATCH_PAGE_URLS)
+    assert len(session._captured) == len(PREMATCH_PAGE_URLS)

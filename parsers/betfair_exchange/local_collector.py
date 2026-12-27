@@ -192,6 +192,11 @@ def main() -> int:
     except Exception as exc:
         _log(f"Kolay90 Chrome did not attach ({exc})")
         return 1
+    try:
+        opened = bridge.call(lambda session: session.open_prematch_tabs())
+        _log(f"Prematch tabs open: {opened}")
+    except Exception as exc:
+        _log(f"Prematch tabs did not all open ({exc})")
     transport = bridge.transport()
     live = ExchangeWorker("LIVE", transport=transport)
     prematch = ExchangeWorker("PREMATCH", transport=transport)

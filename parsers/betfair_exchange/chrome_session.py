@@ -13,7 +13,7 @@ import queue
 import threading
 from urllib.parse import urlsplit
 
-from parsers.betfair_exchange.constants import PAGE_URL
+from parsers.betfair_exchange.constants import PAGE_URL, PREMATCH_PAGE_URLS
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, discover_app_key
 
 _FETCH = """
@@ -164,19 +164,56 @@ def interpret_fetch(result) -> dict:
     return body
 
 
+def merge_facet_payloads(payloads: list[dict]) -> dict:
+    """Combine catalogue responses. Later rows do not replace an earlier market."""
+    markets: dict = {}
+    events: dict = {}
+    competitions: dict = {}
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        attachments = payload.get("attachments")
+        if not isinstance(attachments, dict):
+            continue
+        for bucket, target in (
+            ("markets", markets),
+            ("events", events),
+            ("competitions", competitions),
+        ):
+            rows = attachments.get(bucket)
+            if isinstance(rows, dict):
+                for key, value in rows.items():
+                    target.setdefault(str(key), value)
+    return {
+        "attachments": {
+            "markets": markets,
+            "events": events,
+            "competitions": competitions,
+        }
+    }
+
+
 class ChromeSession:
-    """One Betfair tab inside the already-running Kolay90 Chrome."""
+    """Betfair tabs inside the already-running Kolay90 Chrome.
+
+    Live uses the football page. Prematch also opens today, tomorrow and
+    future so each page's own catalogue request is captured.
+    """
 
     def __init__(self, pages=None, opener=None):
         self._pages = pages
         self._opener = opener
         self._page = None
+        self._prematch_pages: list = []
         self._seen: str | None = None
         self._facet_url: str | None = None
         self._facet_post: str | None = None
         self._facet_headers: dict = {}
+        self._facet_templates: list[dict] = []
+        self._captured: list[dict] = []
         self._ignore_capture = False
         self._connected = False
+        self._prematch_opened = False
 
     def connect(self) -> None:
         if self._pages is None:
@@ -209,9 +246,19 @@ class ChromeSession:
             return
         post = request_post_text(request)
         if method == "POST" and "facet/v1/search" in url and post:
-            self._facet_url = url.split("#", 1)[0]
-            self._facet_post = post
-            self._facet_headers = kept_headers(getattr(request, "headers", None))
+            headers = kept_headers(getattr(request, "headers", None))
+            if self._facet_post is None:
+                self._facet_url = url.split("#", 1)[0]
+                self._facet_post = post
+                self._facet_headers = headers
+            if not any(item["post"] == post for item in self._facet_templates):
+                self._facet_templates.append(
+                    {
+                        "url": url.split("#", 1)[0],
+                        "post": post,
+                        "headers": headers,
+                    }
+                )
 
     def _scan(self) -> str | None:
         if self._seen:
@@ -276,12 +323,106 @@ class ChromeSession:
                 return
             self._page.wait_for_timeout(500)
 
+    def open_prematch_tabs(self) -> int:
+        """Open the four prematch pages in this Chrome and keep their searches."""
+        if not self._connected:
+            self.connect()
+        if self._prematch_opened:
+            return len(self._prematch_pages)
+        if self._opener is None:
+            raise FetchError("Kolay90 Chrome has no tab to open Betfair prematch in")
+        opened = 0
+        for url in PREMATCH_PAGE_URLS:
+            page = self._opener()
+            page.on("request", self._capture)
+            print(f"[BETFAIR LOCAL] Opening {url} in Kolay90 Chrome", flush=True)
+            try:
+                with page.expect_response(
+                    lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
+                    timeout=20000,
+                ) as caught:
+                    page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                response = caught.value
+                text_body = response.text() if hasattr(response, "text") else ""
+                payload = json.loads(text_body) if text_body else None
+                if isinstance(payload, dict):
+                    self._captured.append(payload)
+                    print(
+                        f"[BETFAIR LOCAL] Captured catalogue from {url}",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"[BETFAIR LOCAL] {url} did not yield a catalogue ({exc})", flush=True)
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                except Exception:
+                    pass
+            self._prematch_pages.append(page)
+            opened += 1
+        self._prematch_opened = True
+        return opened
+
+    def _post_facet(self, page, url: str, body, headers: dict) -> dict:
+        result = page.evaluate(
+            _FETCH,
+            {"url": url, "method": "POST", "body": body, "headers": headers},
+        )
+        return interpret_fetch(result)
+
+    def _discover_prematch(self, key: str) -> dict:
+        """Re-issue every captured page search and merge the catalogues."""
+        self.open_prematch_tabs()
+        payloads = list(self._captured)
+        page = self._prematch_pages[0] if self._prematch_pages else self._page
+        templates = list(self._facet_templates)
+        if not templates and self._facet_post:
+            templates = [
+                {
+                    "url": self._facet_url,
+                    "post": self._facet_post,
+                    "headers": self._facet_headers,
+                }
+            ]
+        for template in templates:
+            try:
+                send = json.loads(template["post"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            filt = send.get("filter")
+            if isinstance(filt, dict):
+                filt["inPlayOnly"] = False
+            extra = dict(template.get("headers") or {})
+            extra["X-Application"] = key
+            headers = request_headers(extra, method="POST")
+            try:
+                payloads.append(self._post_facet(page, template["url"], send, headers))
+            except Exception as exc:
+                print(
+                    f"[BETFAIR LOCAL] Prematch search failed ({exc})",
+                    flush=True,
+                )
+        merged = merge_facet_payloads(payloads)
+        markets = merged["attachments"]["markets"]
+        print(
+            f"[BETFAIR LOCAL] Prematch catalogue pages={len(self._prematch_pages)} "
+            f"searches={len(templates)} markets={len(markets)}",
+            flush=True,
+        )
+        return merged
+
     def fetch_json(self, method: str, url: str, body) -> dict:
         if not self._connected:
             self.connect()
         key = self.app_key()
         extra = {"X-Application": key}
         send_body = body
+        prematch_search = (
+            method == "POST"
+            and "facet/v1/search" in url
+            and not bool((body or {}).get("filter", {}).get("inPlayOnly"))
+        )
+        if prematch_search:
+            return self._discover_prematch(key)
         if method == "POST" and "facet/v1/search" in url:
             self._wait_for_page_search()
             url, send_body = facet_request(

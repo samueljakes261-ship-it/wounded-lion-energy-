@@ -13,6 +13,14 @@ PRICE_HOST = "https://ero.betfair.ro"
 # Football exchange. A bare /exchange/plus/ or an ero.betfair.ro browser
 # path answers "Service not Found". ero.betfair.ro stays the price API.
 PAGE_URL = "https://www.betfair.ro/exchange/plus/ro/fotbal-pariuri-1"
+# Prematch pages. The main football page does not request today, tomorrow
+# or future, so each is opened in its own tab of the same Chrome.
+PREMATCH_PAGE_URLS = (
+    "https://www.betfair.ro/exchange/plus/en/football-betting-1",
+    "https://www.betfair.ro/exchange/plus/en/football-betting-1/today",
+    "https://www.betfair.ro/exchange/plus/en/football-betting-1/tomorrow",
+    "https://www.betfair.ro/exchange/plus/en/football-betting-1/future",
+)
 
 CURRENCY = "RON"
 LOCALE = "ro"
