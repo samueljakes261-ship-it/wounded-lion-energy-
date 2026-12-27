@@ -442,10 +442,14 @@ def test_attached_grandpasha_capture_contains_match_odds():
         session.close()
 
 
-def test_production_attaches_to_remote_chrome_not_playwright():
-    from parsers.grandpasha.constants import cdp_endpoint
+def test_production_attaches_to_existing_kolay90_or_onwin_chrome():
+    from parsers.grandpasha.constants import cdp_candidates
 
     source = Path("parsers/grandpasha/browser.py").read_text(encoding="utf-8")
     assert "chromium.launch" not in source
     assert "connect_over_cdp" in source
-    assert cdp_endpoint() == "http://127.0.0.1:9224"
+    assert "_ensure_remote_chrome" not in source
+    assert cdp_candidates() == [
+        "http://127.0.0.1:9222",
+        "http://127.0.0.1:9223",
+    ]

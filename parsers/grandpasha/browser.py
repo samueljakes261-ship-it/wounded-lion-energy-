@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import os
 import queue
-import shutil
-import subprocess
 import threading
 import time
 import urllib.request
 from urllib.parse import urlsplit
 
-from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE, cdp_endpoint
+from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE, cdp_candidates
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
 from parsers.grandpasha.intercept import consume_body, is_odds_request
 from parsers.grandpasha.odds_book import OddsBook
@@ -69,7 +67,6 @@ class GrandpashaSession:
         self._listeners: set[str] = set()
         self.cdp = ""
         self.seen_paths = {"live": [], "prematch": []}
-        self._chrome_proc = None
         self._commands: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -292,9 +289,11 @@ class GrandpashaSession:
             return
         from engine.sync_playwright_thread import start_sync_playwright
 
-        endpoint = cdp_endpoint()
+        endpoint = _first_listening(cdp_candidates())
+        if not endpoint:
+            tried = ", ".join(cdp_candidates())
+            raise RuntimeError(f"no existing Chrome on {tried}")
         self.cdp = endpoint
-        _ensure_remote_chrome(endpoint)
         playwright = start_sync_playwright()
         self._playwright = playwright
         self._browser = playwright.chromium.connect_over_cdp(endpoint)
@@ -303,7 +302,7 @@ class GrandpashaSession:
             if self._browser.contexts
             else self._browser.new_context()
         )
-        log("BROWSER", f"attached to remote Chrome {endpoint}")
+        log("BROWSER", f"attached to existing Chrome {endpoint}")
 
     def _ensure_tab(self, feed: str) -> None:
         page = self.pages.get(feed)
@@ -316,13 +315,15 @@ class GrandpashaSession:
                 self.tab_status[feed] = "error"
                 self.tab_error[feed] = "no browser context"
                 return
-            try:
-                page = self._context.new_page()
-            except Exception as exc:
-                self.tab_status[feed] = "error"
-                self.tab_error[feed] = type(exc).__name__
-                log(feed.upper(), f"tab open failed ({type(exc).__name__})")
-                return
+            page = self._reuse_page(feed)
+            if page is None:
+                try:
+                    page = self._context.new_page()
+                except Exception as exc:
+                    self.tab_status[feed] = "error"
+                    self.tab_error[feed] = type(exc).__name__
+                    log(feed.upper(), f"tab open failed ({type(exc).__name__})")
+                    return
             self._listeners.discard(feed)
         if feed not in self._listeners:
             # Registered before goto so the first odds response is not missed.
@@ -386,18 +387,31 @@ class GrandpashaSession:
         if len(seen) <= 12:
             log(feed.upper(), f"page request {path}")
 
+    def _reuse_page(self, feed: str):
+        """Use a GrandPasha tab already open in the shared Chrome."""
+        marker = "/sport/live/" if feed == "live" else "/sport/pre-match/"
+        try:
+            pages = list(self._context.pages)
+        except Exception:
+            return None
+        for page in pages:
+            if _closed(page):
+                continue
+            try:
+                url = page.url or ""
+            except Exception:
+                continue
+            if "grandpasha" in url.lower() and marker in url:
+                log(feed.upper(), "reusing existing tab")
+                return page
+        return None
+
     def _stop_browser(self) -> None:
-        # Disconnect only. The remote Chrome keeps its profile and cookies.
-        browser = self._browser
+        # Drop the CDP client only. Do not close the shared Chrome or its tabs.
         playwright = self._playwright
         self._browser = None
         self._context = None
         self._playwright = None
-        if browser is not None:
-            try:
-                browser.close()
-            except Exception:
-                pass
         if playwright is not None:
             try:
                 playwright.stop()
@@ -405,50 +419,11 @@ class GrandpashaSession:
                 pass
 
 
-def _ensure_remote_chrome(endpoint: str) -> None:
-    """Start GrandPasha's Chrome if that DevTools port is not already open."""
-    if _cdp_alive(endpoint):
-        log("BROWSER", f"remote Chrome already listening {endpoint}")
-        return
-    port = _port_of(endpoint)
-    binary = _chrome_binary()
-    if binary is None:
-        raise RuntimeError(f"no Chrome binary; start one on {endpoint}")
-    profile = os.environ.get("GRANDPASHA_CHROME_PROFILE") or os.path.join(
-        os.getcwd(), "runtime", "grandpasha-chrome"
-    )
-    os.makedirs(profile, exist_ok=True)
-    display = os.environ.get("DISPLAY") or os.environ.get("GRANDPASHA_DISPLAY") or ":97"
-    env = os.environ.copy()
-    env["DISPLAY"] = display
-    log("BROWSER", f"starting remote Chrome {binary} port={port} display={display}")
-    proc = subprocess.Popen(
-        [
-            binary,
-            f"--remote-debugging-port={port}",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-allow-origins=*",
-            f"--user-data-dir={profile}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-dev-shm-usage",
-            "--disable-background-timer-throttling",
-            "--window-size=1280,900",
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    deadline = time.time() + 20
-    while time.time() < deadline:
+def _first_listening(endpoints: list[str]) -> str:
+    for endpoint in endpoints:
         if _cdp_alive(endpoint):
-            log("BROWSER", f"remote Chrome ready {endpoint}")
-            return
-        if proc.poll() is not None:
-            break
-        time.sleep(0.4)
-    raise RuntimeError(f"remote Chrome did not open {endpoint}")
+            return endpoint
+    return ""
 
 
 def _cdp_alive(endpoint: str) -> bool:
@@ -457,22 +432,6 @@ def _cdp_alive(endpoint: str) -> bool:
             return getattr(response, "status", 200) == 200
     except Exception:
         return False
-
-
-def _port_of(endpoint: str) -> int:
-    port = urlsplit(endpoint).port
-    return int(port or 9224)
-
-
-def _chrome_binary() -> str | None:
-    explicit = (os.environ.get("GRANDPASHA_CHROME_BIN") or "").strip()
-    if explicit:
-        return explicit
-    for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
 
 
 def _closed(page) -> bool:
