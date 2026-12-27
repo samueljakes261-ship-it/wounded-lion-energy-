@@ -93,12 +93,12 @@ def match_from_payload(row: dict, lane: str) -> MatchOdds:
     if feed_type != lane:
         raise IngestRejected(400, f"only {lane} rows are accepted")
     side = str(row.get("side") or "").strip().upper()
-    # Older collectors omit side. This ingest only stores back prices, so a
-    # missing side is BACK. An explicit other side is still rejected.
+    # A missing side is BACK, matching older collectors. Explicit BACK and
+    # LAY are both stored so the engine can run back-back and back-lay.
     if not side:
         side = "BACK"
-    if side != "BACK":
-        raise IngestRejected(400, "only back prices are accepted")
+    if side not in {"BACK", "LAY"}:
+        raise IngestRejected(400, "side must be BACK or LAY")
     start = _parse_time(row.get("start_time"))
     collected = _parse_time(row.get("collected_at"))
     if start is None or collected is None:
@@ -126,7 +126,7 @@ def match_from_payload(row: dict, lane: str) -> MatchOdds:
         away_odds=away,
         start_time=start,
         collected_at=collected,
-        side="BACK",
+        side=side,
         feed_type=lane,
         event_status=str(row.get("event_status") or "OPEN"),
         in_play=bool(row.get("in_play")),
@@ -179,17 +179,7 @@ def accept_remote_snapshot(lane: str, body: dict, authorization: str, now: datet
     rows = body.get("matches")
     if not isinstance(rows, list) or not rows:
         return {"accepted": False, "reason": "no matches"}
-    parsed = []
-    skipped = 0
-    for row in rows:
-        try:
-            parsed.append(match_from_payload(row, lane))
-        except IngestRejected as exc:
-            if exc.reason != "only back prices are accepted":
-                raise
-            skipped += 1
-    if not parsed:
-        raise IngestRejected(400, "only back prices are accepted")
+    parsed = [match_from_payload(row, lane) for row in rows]
     newest = max(match.collected_at for match in parsed)
     stamped = _iso(current_time)
     stored_rows = []

@@ -45,7 +45,7 @@ def snapshots(tmp_path, monkeypatch):
     return datetime.now(timezone.utc)
 
 
-def test_live_post_keeps_raw_back_odds_and_rejects_lay(snapshots):
+def test_live_post_keeps_raw_back_and_lay_odds(snapshots):
     now = snapshots
     stored = accept_remote_snapshot(
         "live",
@@ -69,17 +69,19 @@ def test_live_post_keeps_raw_back_odds_and_rejects_lay(snapshots):
     assert feed["receipt"]["delayed"] is True
     assert feed["receipt"]["virtual"] is True
     assert feed["receipt"]["route"] == "proxy"
-    with pytest.raises(IngestRejected) as rejected:
-        accept_remote_snapshot(
-            "live",
-            {"matches": [_row("live", now, side="LAY")]},
-            "Bearer local-test-token",
-            now,
-        )
-    assert rejected.value.status_code == 400
+    stored_lay = accept_remote_snapshot(
+        "live",
+        {"matches": [_row("live", now), _row("live", now, side="LAY")]},
+        "Bearer local-test-token",
+        now,
+    )
+    assert stored_lay["accepted"] is True
+    assert stored_lay["count"] == 2
+    sides = {match.side for match in live_feed(now)["matches"]}
+    assert sides == {"BACK", "LAY"}
 
 
-def test_missing_side_is_accepted_as_back_and_lay_rows_are_skipped(snapshots):
+def test_missing_side_is_accepted_as_back_and_lay_is_kept(snapshots):
     now = snapshots
     missing = _row("live", now)
     missing.pop("side")
@@ -90,8 +92,8 @@ def test_missing_side_is_accepted_as_back_and_lay_rows_are_skipped(snapshots):
         now,
     )
     assert stored["accepted"] is True
-    assert stored["count"] == 1
-    assert live_feed(now)["matches"][0].side == "BACK"
+    assert stored["count"] == 2
+    assert {match.side for match in live_feed(now)["matches"]} == {"BACK", "LAY"}
 
 
 def test_missing_and_wrong_tokens_are_refused(snapshots, monkeypatch):
