@@ -93,6 +93,10 @@ def match_from_payload(row: dict, lane: str) -> MatchOdds:
     if feed_type != lane:
         raise IngestRejected(400, f"only {lane} rows are accepted")
     side = str(row.get("side") or "").strip().upper()
+    # Older collectors omit side. This ingest only stores back prices, so a
+    # missing side is BACK. An explicit other side is still rejected.
+    if not side:
+        side = "BACK"
     if side != "BACK":
         raise IngestRejected(400, "only back prices are accepted")
     start = _parse_time(row.get("start_time"))
@@ -175,7 +179,17 @@ def accept_remote_snapshot(lane: str, body: dict, authorization: str, now: datet
     rows = body.get("matches")
     if not isinstance(rows, list) or not rows:
         return {"accepted": False, "reason": "no matches"}
-    parsed = [match_from_payload(row, lane) for row in rows]
+    parsed = []
+    skipped = 0
+    for row in rows:
+        try:
+            parsed.append(match_from_payload(row, lane))
+        except IngestRejected as exc:
+            if exc.reason != "only back prices are accepted":
+                raise
+            skipped += 1
+    if not parsed:
+        raise IngestRejected(400, "only back prices are accepted")
     newest = max(match.collected_at for match in parsed)
     stamped = _iso(current_time)
     stored_rows = []

@@ -104,12 +104,23 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
     if not url or not token:
         _log("BETFAIR_EXCHANGE_INGEST_TOKEN is required")
         return False
-    rows = list(matches or [])
+    rows = []
+    skipped = 0
+    for match in matches or []:
+        side = str(getattr(match, "side", "") or "").strip().upper()
+        if side and side != "BACK":
+            skipped += 1
+            continue
+        rows.append(match)
+    if skipped:
+        _log(f"Skipped {skipped} non-back row(s); only back prices are posted")
     if not rows:
         return False
     card = status or {}
     body = {
-        "matches": [match_to_payload(match) for match in rows],
+        "matches": [
+            {**match_to_payload(match), "side": "BACK"} for match in rows
+        ],
         "delayed": bool(card.get("delayed")),
         "virtual": bool(card.get("virtual")),
         "notice": card.get("notice"),

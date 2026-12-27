@@ -79,6 +79,21 @@ def test_live_post_keeps_raw_back_odds_and_rejects_lay(snapshots):
     assert rejected.value.status_code == 400
 
 
+def test_missing_side_is_accepted_as_back_and_lay_rows_are_skipped(snapshots):
+    now = snapshots
+    missing = _row("live", now)
+    missing.pop("side")
+    stored = accept_remote_snapshot(
+        "live",
+        {"matches": [missing, _row("live", now, side="LAY")]},
+        "Bearer local-test-token",
+        now,
+    )
+    assert stored["accepted"] is True
+    assert stored["count"] == 1
+    assert live_feed(now)["matches"][0].side == "BACK"
+
+
 def test_missing_and_wrong_tokens_are_refused(snapshots, monkeypatch):
     now = snapshots
     with pytest.raises(IngestRejected) as rejected:
