@@ -226,7 +226,9 @@ def _quote(identity, market, home, draw, away, line, feed, status, playing, coll
 
 def _match_result(event: dict) -> dict | None:
     market = _market(event, lambda item: _market_id(item) == MATCH_RESULT_MARKET_ID)
-    if market is None or "sonucu" not in _fold(market.get("N")):
+    folded = _fold(market.get("N")) if market is not None else ""
+    # Captured boards name this market "Sonuç" (sonuc) or "Maç Sonucu".
+    if market is None or "sonuc" not in folded:
         return None
     prices = {}
     for stake in market.get("Stakes") or []:

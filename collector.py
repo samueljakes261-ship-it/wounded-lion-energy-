@@ -2337,6 +2337,33 @@ def _collector_snapshot(name, raw_status, age, alive, status_dict, now_dt, max_a
     }
 
 
+def _grandpasha_card(card: dict, status: dict) -> dict:
+    """Existing health card plus GrandPasha tab diagnostics.
+
+    Only the two GrandPasha status entries use this. Other bookmakers
+    keep the shared snapshot unchanged. Counts come from the worker
+    book, so an open tab with matchOdds 0 is not reported as odds.
+    """
+    card = dict(card)
+    card["diagnostics"] = {
+        "tab": status.get("tab"),
+        "page": status.get("page") or None,
+        "lastNavigation": _iso(status.get("last_navigation")),
+        "intercepted": status.get("intercepted", 0) or 0,
+        "responses": status.get("responses", 0) or 0,
+        "decrypted": status.get("decrypted", 0) or 0,
+        "parsed": status.get("parsed", 0) or 0,
+        "events": status.get("event_count", 0) or 0,
+        "matchOdds": status.get("match_odds", 0) or 0,
+        "selections": status.get("selections", 0) or 0,
+        "applied": status.get("applied", 0) or 0,
+        "ignoredStale": status.get("ignored_stale", 0) or 0,
+        "failed": status.get("failed", 0) or 0,
+        "lastOddsAt": _iso(status.get("last_update_at")),
+    }
+    return card
+
+
 def _betfair_collector_snapshot(now_dt, now: float) -> dict:
     if _betfair_worker is None:
         status_dict = {
@@ -2772,30 +2799,36 @@ def _write_status(
                 now_dt,
                 max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),
-            "grandpasha": _collector_snapshot(
-                "GrandPasha",
-                gp_live_status.get("status"),
-                gp_live_age,
-                _worker_alive(
-                    _grandpasha_live_worker._thread
-                    if _grandpasha_live_worker
-                    else None
+            "grandpasha": _grandpasha_card(
+                _collector_snapshot(
+                    "GrandPasha",
+                    gp_live_status.get("status"),
+                    gp_live_age,
+                    _worker_alive(
+                        _grandpasha_live_worker._thread
+                        if _grandpasha_live_worker
+                        else None
+                    ),
+                    gp_live_status,
+                    now_dt,
                 ),
                 gp_live_status,
-                now_dt,
             ),
-            "grandpasha_prematch": _collector_snapshot(
-                "GrandPasha Prematch",
-                gp_pm_status.get("status"),
-                gp_pm_age,
-                _worker_alive(
-                    _grandpasha_prematch_worker._thread
-                    if _grandpasha_prematch_worker
-                    else None
+            "grandpasha_prematch": _grandpasha_card(
+                _collector_snapshot(
+                    "GrandPasha Prematch",
+                    gp_pm_status.get("status"),
+                    gp_pm_age,
+                    _worker_alive(
+                        _grandpasha_prematch_worker._thread
+                        if _grandpasha_prematch_worker
+                        else None
+                    ),
+                    gp_pm_status,
+                    now_dt,
+                    max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
                 ),
                 gp_pm_status,
-                now_dt,
-                max_age=PREMATCH_MAX_ODDS_AGE_SECONDS,
             ),
             "betfair_exchange": _exchange_card(
                 "Betfair", ex_live_status, ex_live_age, now_dt

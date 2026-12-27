@@ -347,9 +347,9 @@ def test_grandpasha_quote_matches_another_book_without_changing_its_rows():
 def test_http_batches_run_concurrently_and_do_not_open_tabs():
     from parsers.grandpasha.fetch import GrandpashaHttpTransport
 
-    assert not Path("parsers/grandpasha/browser.py").exists()
     source = Path("parsers/grandpasha/fetch.py").read_text(encoding="utf-8")
     assert "new_page" not in source
+    assert "page.goto" not in source
     starts = []
 
     def getter(url):

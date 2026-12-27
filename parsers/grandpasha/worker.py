@@ -1,8 +1,8 @@
-"""Independent GrandPasha live (4s) and prematch (90s) workers.
+"""Independent GrandPasha live and prematch workers.
 
-Each worker owns one lane thread and one HTTP session. Neither opens a
-Chrome tab. A Cloudflare block uses a GrandPasha page that is already
-open. The live thread never waits on the prematch thread.
+Production lanes share one browser and two tabs. Odds arrive from
+intercepted responses, not from a poll that replaces the book.
+Tests inject a transport and keep the HTTP cycle.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import time
 
 from parsers.grandpasha.constants import (
     SITE,
+    browser_collection,
+    browser_sync_interval,
     enabled,
     group_ids,
     live_interval,
@@ -117,7 +119,7 @@ class GrandpashaLiveWorker:
         self._sport_ids = [1]
         self._lane = Lane(
             "LIVE",
-            live_interval() if interval is None else interval,
+            _lane_interval(transport, interval, live_interval()),
             self._cycle,
             on_stop=self._close_transport,
         )
@@ -145,6 +147,9 @@ class GrandpashaLiveWorker:
         return self._lane.thread
 
     def _cycle(self) -> None:
+        if self._transport is None and browser_collection():
+            self._browser_cycle("live")
+            return
         started = time.monotonic()
         transport = self._transport or self._own_transport()
         cycle = run_live_cycle(transport, self._decryptor, self._sport_ids)
@@ -162,6 +167,10 @@ class GrandpashaLiveWorker:
         if self._owned is not None:
             self._owned.close()
             self._owned = None
+        _close_browser("live")
+
+    def _browser_cycle(self, feed: str) -> None:
+        _publish_browser(self, feed)
 
 
 class GrandpashaPrematchWorker:
@@ -174,7 +183,7 @@ class GrandpashaPrematchWorker:
         self._catalogue: dict[int, list] = {}
         self._lane = Lane(
             "PREMATCH",
-            prematch_interval() if interval is None else interval,
+            _lane_interval(transport, interval, prematch_interval()),
             self._cycle,
             on_stop=self._close_transport,
         )
@@ -208,6 +217,9 @@ class GrandpashaPrematchWorker:
         return rows
 
     def _cycle(self) -> None:
+        if self._transport is None and browser_collection():
+            self._browser_cycle("prematch")
+            return
         started = time.monotonic()
         transport = self._transport or self._own_transport()
         cycle = run_prematch_cycle(transport, self._decryptor, self._groups)
@@ -246,4 +258,100 @@ class GrandpashaPrematchWorker:
         if self._owned is not None:
             self._owned.close()
             self._owned = None
+        _close_browser("prematch")
+
+    def _browser_cycle(self, feed: str) -> None:
+        _publish_browser(self, feed)
+
+
+def _lane_interval(transport, explicit, http_default: float) -> float:
+    if explicit is not None:
+        return explicit
+    if transport is None and browser_collection():
+        return browser_sync_interval()
+    return http_default
+
+
+_STATUS_KEYS = (
+    "intercepted",
+    "responses",
+    "decrypted",
+    "parsed",
+    "applied",
+    "ignored_stale",
+    "ignored_unrelated",
+    "failed",
+    "match_odds",
+    "selections",
+    "consecutive_failures",
+    "consecutive_successes",
+    "reconnect_count",
+)
+
+
+def _publish_browser(worker, feed: str) -> None:
+    """Copy this tab's book into the worker. Does not reload a healthy tab."""
+    from parsers.grandpasha.browser import shared_session
+
+    session = shared_session()
+    try:
+        session.ensure()
+        if session.tab_status.get(feed) != "open":
+            session.request_recover(feed)
+    except Exception as exc:
+        log(feed.upper(), f"browser cycle failed ({type(exc).__name__})")
+        with worker._book._lock:
+            worker._book._state["status"] = "error"
+            worker._book._state["error"] = type(exc).__name__
+            worker._book._state["last_attempt_at"] = time.time()
+            worker._book._state["consecutive_failures"] = (
+                worker._book._state.get("consecutive_failures", 0) + 1
+            )
+        return
+    card = session.status(feed)
+    matches = list(card.get("matches") or [])
+    with worker._book._lock:
+        state = worker._book._state
+        state["matches"] = matches
+        state["event_count"] = card.get("event_count") or 0
+        state["last_event_count"] = state["event_count"]
+        state["market_count"] = card.get("market_count") or 0
+        state["last_odds_count"] = state["market_count"]
+        state["last_attempt_at"] = time.time()
+        state["last_update_at"] = card.get("last_update_at")
+        state["error"] = card.get("error")
+        state["tab"] = card.get("tab")
+        state["page"] = card.get("page")
+        state["last_navigation"] = card.get("last_navigation")
+        for key in _STATUS_KEYS:
+            if key in card:
+                state[key] = card[key]
+        tab = card.get("tab")
+        if tab == "error":
+            state["status"] = "error"
+        elif tab == "open":
+            state["status"] = "running"
+        else:
+            state["status"] = "starting"
+    log(
+        feed.upper(),
+        f"tab={card.get('tab')} url={card.get('page') or '-'} "
+        f"intercepted={card.get('intercepted')} decrypted={card.get('decrypted')} "
+        f"parsed={card.get('parsed')} events={card.get('event_count')} "
+        f"match_odds={card.get('match_odds')} selections={card.get('selections')} "
+        f"applied={card.get('applied')} stale={card.get('ignored_stale')} "
+        f"failed={card.get('failed')}",
+    )
+
+
+def _close_browser(feed: str) -> None:
+    from parsers.grandpasha.browser import active_session
+
+    session = active_session()
+    if session is None:
+        return
+    try:
+        session.close_tab(feed)
+    except Exception as exc:
+        log(feed.upper(), f"tab close failed ({type(exc).__name__})")
 

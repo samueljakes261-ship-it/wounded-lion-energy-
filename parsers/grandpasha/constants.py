@@ -34,9 +34,9 @@ LIVE_STAKES = (
     447974,
 )
 
-SITE = "https://grandpashabet9101.com/?btag=38644247_484946"
-LIVE_PAGE = "https://grandpashabet9101.com/tr/sport/live"
-PREMATCH_PAGE = "https://grandpashabet9101.com/tr/sport/pre-match/"
+SITE = "https://grandpashabet9105.com/"
+LIVE_PAGE = "https://grandpashabet9105.com/tr/sport/live/?sport=1&data=IntcIjFcIjp7fX0i"
+PREMATCH_PAGE = "https://grandpashabet9105.com/tr/sport/pre-match/?sport=1&data=IntcIjFcIjp7fX0i"
 
 TARGET_OU_LINE = 2.5
 MIN_ODDS = 1.01
@@ -94,6 +94,23 @@ def group_ids() -> list[int]:
         except ValueError:
             continue
     return ids or [2348]
+
+
+def browser_sync_interval() -> float:
+    """How often a browser lane copies intercepted odds into the engine book.
+
+    The pages themselves are not reloaded on this interval. Prematch HTTP
+    polling stays on GRANDPASHA_PREMATCH_INTERVAL. Browser mode needs a
+    shorter copy so a price that arrived on the prematch tab is not held
+    for the old 90s poll before the engine can see it.
+    """
+    return _interval("GRANDPASHA_BROWSER_SYNC", "4")
+
+
+def browser_collection() -> bool:
+    """Production lanes navigate a browser. HTTP polling stays available."""
+    mode = os.getenv("GRANDPASHA_FETCH", "browser").strip().lower()
+    return mode not in {"http", "direct", "requests"}
 
 
 def cdp_url() -> str:
