@@ -49,8 +49,27 @@ def live_sports_url() -> str:
     return f"{_root()}/live/sports?{query}"
 
 
+def prematch_sports_url() -> str:
+    """Prematch sports catalogue. Not interchangeable with the live list."""
+    query = urlencode(
+        {
+            "timeFilter": "0",
+            "langId": LANG_ID,
+            "partnerId": PARTNER_ID,
+            "countryCode": COUNTRY_CODE,
+        }
+    )
+    return f"{_root()}/prematch/getsportswithcount?{query}"
+
+
 def live_events_url(sport_id: int) -> str:
+    """Event and odds request. Repeated stakesId parameters are preserved."""
     return f"{_root()}/live/geteventslistwithstaketypes?{_event_query(sport_id)}"
+
+
+def events_url(sport_id: int) -> str:
+    """Same event-and-odds endpoint, used for both modes with the sport id."""
+    return live_events_url(sport_id)
 
 
 def tournaments_by_group_url(group_id: int, time_filter: int = 0) -> str:

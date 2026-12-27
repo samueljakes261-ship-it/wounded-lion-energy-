@@ -211,13 +211,6 @@ def test_group_2348_decrypts_to_eight_tournaments(decryptor):
     assert by_group[9999].ok is False
     assert len(cycle.tournaments) == 8
     assert transport.calls.count(next(url for url in transport.calls if "groupId=2348" in url)) == 1
-    worker = GrandpashaPrematchWorker(transport=transport, decryptor=decryptor, groups=[2348, 9999], interval=999)
-    worker._cycle()
-    assert len(worker.catalogue()) == 8
-    worker._groups = [9999]
-    worker._cycle()
-    assert len(worker.catalogue()) == 8
-    assert worker.get_matches() == []
 
 
 def test_discovery_tournament_ids_overlap_navigation_champs():

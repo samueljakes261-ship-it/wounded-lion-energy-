@@ -1,8 +1,8 @@
-"""Independent GrandPasha live and prematch workers.
+"""GrandPasha live and prematch workers over direct HTTP.
 
-Production lanes share one browser and two tabs. Odds arrive from
-intercepted responses, not from a poll that replaces the book.
-Tests inject a transport and keep the HTTP cycle.
+Each lane has its own sport list, event book and diagnostics. A failed
+request keeps the last known good rows for that sport. There is no
+Chrome or CDP path.
 """
 
 from __future__ import annotations
@@ -12,14 +12,11 @@ import time
 
 from parsers.grandpasha.constants import (
     SITE,
-    browser_collection,
-    browser_sync_interval,
     enabled,
-    group_ids,
     live_interval,
     prematch_interval,
 )
-from parsers.grandpasha.cycle import run_live_cycle, run_prematch_cycle
+from parsers.grandpasha.cycle import run_odds_cycle
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
 from parsers.grandpasha.fetch import GrandpashaTransport
 from parsers.grandpasha.schedule import Lane, log
@@ -29,8 +26,12 @@ class _Book:
     def __init__(self, lane: str):
         self.lane = lane
         self._lock = threading.Lock()
-        self._parts: dict[int, list] = {}
-        self._state = {
+        self._parts: dict[tuple, list] = {}
+        self._state = self._empty_state()
+
+    @staticmethod
+    def _empty_state() -> dict:
+        return {
             "matches": [],
             "status": "starting",
             "error": None,
@@ -43,6 +44,29 @@ class _Book:
             "last_event_count": 0,
             "market_count": 0,
             "last_odds_count": 0,
+            "transport": "http",
+            "last_request_at": None,
+            "last_catalogue_at": None,
+            "last_odds_at": None,
+            "last_http_status": None,
+            "last_body_bytes": 0,
+            "sport_count": 0,
+            "sport_ids": [],
+            "requests_attempted": 0,
+            "requests_successful": 0,
+            "requests_failed": 0,
+            "payloads_found": 0,
+            "decrypt_calls": 0,
+            "decrypt_successes": 0,
+            "parse_successes": 0,
+            "events_parsed": 0,
+            "tournaments": 0,
+            "match_odds_markets": 0,
+            "complete_1x2": 0,
+            "home_selections": 0,
+            "draw_selections": 0,
+            "away_selections": 0,
+            "catalogue_ok": False,
         }
 
     def get_matches(self):
@@ -53,60 +77,77 @@ class _Book:
         with self._lock:
             return dict(self._state)
 
-    def publish(self, polls, keep_ids: set[int] | None, started: float) -> None:
-        ok = [poll for poll in polls if poll.ok]
-        failed = [poll for poll in polls if not poll.ok]
+    def publish(self, cycle, started: float) -> None:
+        ok = [poll for poll in cycle.polls if poll.ok]
+        failed = [poll for poll in cycle.polls if not poll.ok]
         for poll in ok:
             self._parts[poll.key] = list(poll.matches)
-            if poll.key and poll.key[0] == "sport":
-                covered = {
-                    match.tournament_id
-                    for match in poll.matches
-                    if match.tournament_id
-                }
-                for key in list(self._parts):
-                    if (
-                        key
-                        and key[0] == "champ"
-                        and str(key[1]) in covered
-                    ):
-                        self._parts.pop(key, None)
-        if keep_ids is not None:
-            keep = {("sport", sport_id) for sport_id in keep_ids}
-            failed_keys = {poll.key for poll in failed}
+        keep = {("sport", sport_id) for sport_id in cycle.sport_ids} if cycle.sports_ok else None
+        failed_keys = {poll.key for poll in failed}
+        if keep is not None:
             for key in list(self._parts):
-                # A sport that left the live catalogue is dropped. A sport
-                # whose request failed keeps the previous rows until
-                # their collected_at goes stale in the engine.
                 if key not in keep and key not in failed_keys:
                     self._parts.pop(key, None)
         matches = [match for rows in self._parts.values() for match in rows]
         now = time.time()
+        complete = sum(poll.complete_1x2 for poll in ok)
+        home = sum(poll.home for poll in ok)
+        draw = sum(poll.draw for poll in ok)
+        away = sum(poll.away for poll in ok)
+        tournaments = set()
+        for poll in ok:
+            tournaments.update(poll.championships)
         with self._lock:
             self._state["last_attempt_at"] = now
+            self._state["last_request_at"] = now
             self._state["matches"] = matches
             self._state["event_count"] = len({m.event_id for m in matches})
             self._state["last_event_count"] = self._state["event_count"]
             self._state["market_count"] = len(matches)
             self._state["last_odds_count"] = len(matches)
-            if ok:
+            self._state["sport_count"] = cycle.sport_count
+            self._state["sport_ids"] = list(cycle.sport_ids)
+            self._state["catalogue_ok"] = cycle.sports_ok
+            self._state["last_catalogue_at"] = now if cycle.sports_ok else self._state["last_catalogue_at"]
+            self._state["last_http_status"] = cycle.catalogue_status
+            self._state["last_body_bytes"] = cycle.catalogue_bytes
+            self._state["requests_attempted"] = 1 + len(cycle.polls)
+            self._state["requests_successful"] = int(cycle.sports_ok) + len(ok)
+            self._state["requests_failed"] = (0 if cycle.sports_ok else 1) + len(failed)
+            self._state["payloads_found"] = sum(1 for poll in cycle.polls if poll.payload_found)
+            self._state["decrypt_calls"] = sum(1 for poll in cycle.polls if poll.payload_found)
+            self._state["decrypt_successes"] = sum(1 for poll in cycle.polls if poll.decrypted)
+            self._state["parse_successes"] = sum(1 for poll in cycle.polls if poll.parsed)
+            self._state["events_parsed"] = sum(poll.events for poll in ok)
+            self._state["tournaments"] = len(tournaments)
+            self._state["match_odds_markets"] = complete
+            self._state["complete_1x2"] = complete
+            self._state["home_selections"] = home
+            self._state["draw_selections"] = draw
+            self._state["away_selections"] = away
+            odds_ok = any(poll.ok and poll.matches for poll in cycle.polls)
+            if odds_ok:
                 self._state["status"] = "running"
-                self._state["error"] = (
-                    None if not failed else f"{len(failed)} request(s) failed"
-                )
+                self._state["error"] = None if not failed else f"{len(failed)} request(s) failed"
                 self._state["last_update_at"] = now
+                self._state["last_odds_at"] = now
                 self._state["consecutive_failures"] = 0
                 self._state["consecutive_successes"] += 1
+            elif cycle.sports_ok:
+                self._state["status"] = "running" if matches else "degraded"
+                self._state["error"] = "catalogue ok, no odds"
+                self._state["consecutive_failures"] += 1
+                self._state["consecutive_successes"] = 0
             else:
-                self._state["status"] = "running" if matches else "error"
-                self._state["error"] = failed[0].error if failed else "no events"
+                self._state["status"] = "error" if not matches else "running"
+                self._state["error"] = failed[0].error if failed else "catalogue failed"
                 self._state["consecutive_failures"] += 1
                 self._state["consecutive_successes"] = 0
         duration_ms = int((time.monotonic() - started) * 1000)
         log(
             self.lane,
             f"submit events={self._state['event_count']} markets={len(matches)} "
-            f"failed_requests={len(failed)} duration_ms={duration_ms}",
+            f"1x2={complete} failed_requests={len(failed)} duration_ms={duration_ms}",
         )
 
 
@@ -119,7 +160,7 @@ class GrandpashaLiveWorker:
         self._sport_ids = [1]
         self._lane = Lane(
             "LIVE",
-            _lane_interval(transport, interval, live_interval()),
+            live_interval() if interval is None else interval,
             self._cycle,
             on_stop=self._close_transport,
         )
@@ -128,7 +169,7 @@ class GrandpashaLiveWorker:
         if not enabled() and self._transport is None:
             log("LIVE", "disabled (GRANDPASHA_ENABLED=0)")
             return
-        log("LIVE", f"worker starting entry={SITE}")
+        log("LIVE", f"worker starting entry={SITE} transport=http")
         self._lane.start()
 
     def stop(self) -> None:
@@ -147,16 +188,12 @@ class GrandpashaLiveWorker:
         return self._lane.thread
 
     def _cycle(self) -> None:
-        if self._transport is None and browser_collection():
-            self._browser_cycle("live")
-            return
         started = time.monotonic()
         transport = self._transport or self._own_transport()
-        cycle = run_live_cycle(transport, self._decryptor, self._sport_ids)
+        cycle = run_odds_cycle("live", transport, self._decryptor, self._sport_ids)
         if cycle.sports_ok:
             self._sport_ids = cycle.sport_ids
-        keep = set(cycle.sport_ids) if cycle.sports_ok else None
-        self._book.publish(cycle.polls, keep, started)
+        self._book.publish(cycle, started)
 
     def _own_transport(self):
         if self._owned is None:
@@ -167,23 +204,20 @@ class GrandpashaLiveWorker:
         if self._owned is not None:
             self._owned.close()
             self._owned = None
-        _close_browser("live")
-
-    def _browser_cycle(self, feed: str) -> None:
-        _publish_browser(self, feed)
 
 
 class GrandpashaPrematchWorker:
     def __init__(self, transport=None, decryptor=None, interval: float | None = None, groups=None):
         self._transport = transport
         self._decryptor = decryptor or GrandpashaDecryptor()
-        self._groups = list(groups) if groups is not None else group_ids()
+        self._groups = list(groups) if groups is not None else []
         self._owned = None
         self._book = _Book("PREMATCH")
+        self._sport_ids = [1]
         self._catalogue: dict[int, list] = {}
         self._lane = Lane(
             "PREMATCH",
-            _lane_interval(transport, interval, prematch_interval()),
+            prematch_interval() if interval is None else interval,
             self._cycle,
             on_stop=self._close_transport,
         )
@@ -192,7 +226,7 @@ class GrandpashaPrematchWorker:
         if not enabled() and self._transport is None:
             log("PREMATCH", "worker starting skipped; GRANDPASHA_ENABLED=0")
             return
-        log("PREMATCH", f"worker starting entry={SITE} groups={self._groups}")
+        log("PREMATCH", f"worker starting entry={SITE} transport=http")
         self._lane.start()
 
     def stop(self) -> None:
@@ -217,37 +251,12 @@ class GrandpashaPrematchWorker:
         return rows
 
     def _cycle(self) -> None:
-        if self._transport is None and browser_collection():
-            self._browser_cycle("prematch")
-            return
         started = time.monotonic()
         transport = self._transport or self._own_transport()
-        cycle = run_prematch_cycle(transport, self._decryptor, self._groups)
-        failed = []
-        for group in cycle.groups:
-            if group.ok:
-                self._catalogue[group.group_id] = list(group.tournaments)
-            else:
-                failed.append(group)
-        names = ", ".join(
-            f"{row['tournament_id']}:{row['tournament_en'] or row['tournament']}"
-            for row in self.catalogue()
-        )
-        log(
-            "PREMATCH",
-            f"submit tournaments={len(self.catalogue())} "
-            f"failed_groups={len(failed)} names={names}",
-        )
-        self._book.publish([], None, started)
-        if any(group.ok for group in cycle.groups):
-            with self._book._lock:
-                self._book._state["status"] = "running"
-                self._book._state["error"] = (
-                    None if not failed else f"{len(failed)} group(s) failed"
-                )
-                self._book._state["last_update_at"] = time.time()
-                self._book._state["event_count"] = 0
-                self._book._state["consecutive_failures"] = 0
+        cycle = run_odds_cycle("prematch", transport, self._decryptor, self._sport_ids)
+        if cycle.sports_ok:
+            self._sport_ids = cycle.sport_ids
+        self._book.publish(cycle, started)
 
     def _own_transport(self):
         if self._owned is None:
@@ -258,101 +267,3 @@ class GrandpashaPrematchWorker:
         if self._owned is not None:
             self._owned.close()
             self._owned = None
-        _close_browser("prematch")
-
-    def _browser_cycle(self, feed: str) -> None:
-        _publish_browser(self, feed)
-
-
-def _lane_interval(transport, explicit, http_default: float) -> float:
-    if explicit is not None:
-        return explicit
-    if transport is None and browser_collection():
-        return browser_sync_interval()
-    return http_default
-
-
-_STATUS_KEYS = (
-    "intercepted",
-    "responses",
-    "decrypted",
-    "parsed",
-    "applied",
-    "ignored_stale",
-    "ignored_unrelated",
-    "failed",
-    "match_odds",
-    "selections",
-    "consecutive_failures",
-    "consecutive_successes",
-    "reconnect_count",
-)
-
-
-def _publish_browser(worker, feed: str) -> None:
-    """Copy this tab's book into the worker. Does not reload a healthy tab."""
-    from parsers.grandpasha.browser import shared_session
-
-    session = shared_session()
-    try:
-        session.ensure()
-        if session.tab_status.get(feed) not in {"open", "challenge", "booting"}:
-            session.request_recover(feed)
-    except Exception as exc:
-        log(feed.upper(), f"browser cycle failed ({type(exc).__name__})")
-        with worker._book._lock:
-            worker._book._state["status"] = "error"
-            worker._book._state["error"] = type(exc).__name__
-            worker._book._state["last_attempt_at"] = time.time()
-            worker._book._state["consecutive_failures"] = (
-                worker._book._state.get("consecutive_failures", 0) + 1
-            )
-        return
-    card = session.status(feed)
-    matches = list(card.get("matches") or [])
-    with worker._book._lock:
-        state = worker._book._state
-        state["matches"] = matches
-        state["event_count"] = card.get("event_count") or 0
-        state["last_event_count"] = state["event_count"]
-        state["market_count"] = card.get("market_count") or 0
-        state["last_odds_count"] = state["market_count"]
-        state["last_attempt_at"] = time.time()
-        state["last_update_at"] = card.get("last_update_at")
-        state["error"] = card.get("error")
-        state["tab"] = card.get("tab")
-        state["page"] = card.get("page")
-        state["last_navigation"] = card.get("last_navigation")
-        for key in _STATUS_KEYS:
-            if key in card:
-                state[key] = card[key]
-        tab = card.get("tab")
-        if tab == "error":
-            state["status"] = "error"
-        elif tab == "open":
-            state["status"] = "running"
-        else:
-            state["status"] = "starting"
-    log(
-        feed.upper(),
-        f"tab={card.get('tab')} cdp={getattr(session, 'cdp', '') or '-'} "
-        f"frames={card.get('frames') or '-'} url={card.get('page') or '-'} "
-        f"intercepted={card.get('intercepted')} decrypted={card.get('decrypted')} "
-        f"parsed={card.get('parsed')} events={card.get('event_count')} "
-        f"match_odds={card.get('match_odds')} selections={card.get('selections')} "
-        f"applied={card.get('applied')} stale={card.get('ignored_stale')} "
-        f"failed={card.get('failed')}",
-    )
-
-
-def _close_browser(feed: str) -> None:
-    from parsers.grandpasha.browser import active_session
-
-    session = active_session()
-    if session is None:
-        return
-    try:
-        session.close_tab(feed)
-    except Exception as exc:
-        log(feed.upper(), f"tab close failed ({type(exc).__name__})")
-

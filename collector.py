@@ -2338,28 +2338,33 @@ def _collector_snapshot(name, raw_status, age, alive, status_dict, now_dt, max_a
 
 
 def _grandpasha_card(card: dict, status: dict) -> dict:
-    """Existing health card plus GrandPasha tab diagnostics.
-
-    Only the two GrandPasha status entries use this. Other bookmakers
-    keep the shared snapshot unchanged. Counts come from the worker
-    book, so an open tab with matchOdds 0 is not reported as odds.
-    """
+    """GrandPasha HTTP diagnostics. Browser-era fields are not reported."""
     card = dict(card)
     card["diagnostics"] = {
-        "tab": status.get("tab"),
-        "page": status.get("page") or None,
-        "lastNavigation": _iso(status.get("last_navigation")),
-        "intercepted": status.get("intercepted", 0) or 0,
-        "responses": status.get("responses", 0) or 0,
-        "decrypted": status.get("decrypted", 0) or 0,
-        "parsed": status.get("parsed", 0) or 0,
+        "transport": status.get("transport") or "http",
+        "lastRequest": _iso(status.get("last_request_at")),
+        "lastCatalogue": _iso(status.get("last_catalogue_at")),
+        "lastOddsAt": _iso(status.get("last_odds_at") or status.get("last_update_at")),
+        "lastHttpStatus": status.get("last_http_status"),
+        "lastBodyBytes": status.get("last_body_bytes", 0) or 0,
+        "sportCount": status.get("sport_count", 0) or 0,
+        "sportIds": list(status.get("sport_ids") or []),
+        "requestsAttempted": status.get("requests_attempted", 0) or 0,
+        "requestsSuccessful": status.get("requests_successful", 0) or 0,
+        "requestsFailed": status.get("requests_failed", 0) or 0,
+        "payloadsFound": status.get("payloads_found", 0) or 0,
+        "decryptCalls": status.get("decrypt_calls", 0) or 0,
+        "decryptSuccesses": status.get("decrypt_successes", 0) or 0,
+        "parseSuccesses": status.get("parse_successes", 0) or 0,
         "events": status.get("event_count", 0) or 0,
-        "matchOdds": status.get("match_odds", 0) or 0,
-        "selections": status.get("selections", 0) or 0,
-        "applied": status.get("applied", 0) or 0,
-        "ignoredStale": status.get("ignored_stale", 0) or 0,
-        "failed": status.get("failed", 0) or 0,
-        "lastOddsAt": _iso(status.get("last_update_at")),
+        "eventsParsed": status.get("events_parsed", 0) or 0,
+        "tournaments": status.get("tournaments", 0) or 0,
+        "matchOdds": status.get("match_odds_markets", 0) or 0,
+        "complete1x2": status.get("complete_1x2", 0) or 0,
+        "homeSelections": status.get("home_selections", 0) or 0,
+        "drawSelections": status.get("draw_selections", 0) or 0,
+        "awaySelections": status.get("away_selections", 0) or 0,
+        "catalogueOk": bool(status.get("catalogue_ok")),
     }
     return card
 
