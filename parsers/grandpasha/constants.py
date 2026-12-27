@@ -107,6 +107,11 @@ def browser_sync_interval() -> float:
     return _interval("GRANDPASHA_BROWSER_SYNC", "4")
 
 
+def challenge_quiet() -> float:
+    """Seconds with no Cloudflare traffic before a waiting tab is ready."""
+    return _interval("GRANDPASHA_CHALLENGE_QUIET", "8")
+
+
 def browser_collection() -> bool:
     """Production lanes navigate a browser. HTTP polling stays available."""
     mode = os.getenv("GRANDPASHA_FETCH", "browser").strip().lower()

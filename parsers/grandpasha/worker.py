@@ -296,7 +296,7 @@ def _publish_browser(worker, feed: str) -> None:
     session = shared_session()
     try:
         session.ensure()
-        if session.tab_status.get(feed) != "open":
+        if session.tab_status.get(feed) not in {"open", "challenge"}:
             session.request_recover(feed)
     except Exception as exc:
         log(feed.upper(), f"browser cycle failed ({type(exc).__name__})")

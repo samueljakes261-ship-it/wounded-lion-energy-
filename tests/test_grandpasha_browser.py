@@ -453,3 +453,38 @@ def test_production_attaches_to_existing_kolay90_or_onwin_chrome():
         "http://127.0.0.1:9222",
         "http://127.0.0.1:9223",
     ]
+
+
+def test_cloudflare_challenge_is_left_idle_on_both_tabs(session):
+    session._context = Context()
+    session._ensure_tab("live")
+    session._ensure_tab("prematch")
+    live = session.pages["live"]
+    prematch = session.pages["prematch"]
+
+    class Challenge:
+        url = "https://grandpashabet9105.com/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"
+
+    session._on_response("live", Challenge())
+    session._on_response("prematch", Challenge())
+    assert session.tab_status["live"] == "challenge"
+    assert session.tab_status["prematch"] == "challenge"
+
+    session.recover("live")
+    session.recover("prematch")
+    assert live.order == ["listen", "goto"]
+    assert prematch.order == ["listen", "goto"]
+    assert session.tab_status["live"] == "challenge"
+    assert session.tab_status["prematch"] == "challenge"
+
+
+def test_challenge_clears_without_a_reload_then_intercepts(session):
+    session._context = Context()
+    session._ensure_tab("live")
+    live = session.pages["live"]
+    session._mark_challenge("live")
+    session._last_challenge_hit["live"] = time.time() - 30
+    live.url = LIVE_PAGE
+    session._poll_challenge("live")
+    assert session.tab_status["live"] == "open"
+    assert live.order == ["listen", "goto"]

@@ -14,7 +14,7 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
-from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE, cdp_candidates
+from parsers.grandpasha.constants import LIVE_PAGE, PREMATCH_PAGE, cdp_candidates, challenge_quiet
 from parsers.grandpasha.decryptor import GrandpashaDecryptor
 from parsers.grandpasha.intercept import consume_body, is_odds_request
 from parsers.grandpasha.odds_book import OddsBook
@@ -58,6 +58,9 @@ class GrandpashaSession:
         self.last_navigation = {"live": None, "prematch": None}
         self.tab_status = {"live": "stopped", "prematch": "stopped"}
         self.tab_error = {"live": None, "prematch": None}
+        self.challenge_since = {"live": None, "prematch": None}
+        self._last_challenge_hit = {"live": 0.0, "prematch": 0.0}
+        self._last_challenge_log = {"live": 0.0, "prematch": 0.0}
         self.reconnects = {"live": 0, "prematch": 0}
         self._last_recover = {"live": 0.0, "prematch": 0.0}
         self._playwright = None
@@ -100,6 +103,8 @@ class GrandpashaSession:
 
     def request_recover(self, feed: str) -> None:
         page = self.pages.get(feed)
+        if self.tab_status.get(feed) == "challenge":
+            return
         if (
             self.tab_status.get(feed) == "open"
             and page is not None
@@ -220,6 +225,9 @@ class GrandpashaSession:
             if self.tab_status.get(feed) == "stopped":
                 continue
             page = self.pages.get(feed)
+            if self.tab_status.get(feed) == "challenge":
+                self._poll_challenge(feed)
+                continue
             healthy = (
                 self.tab_status.get(feed) == "open"
                 and page is not None
@@ -265,6 +273,9 @@ class GrandpashaSession:
 
     def _recover_now(self, feed: str) -> None:
         page = self.pages.get(feed)
+        if self.tab_status.get(feed) == "challenge":
+            self._poll_challenge(feed)
+            return
         if page is not None and not _closed(page) and self.tab_status.get(feed) == "open":
             return
         self._last_recover[feed] = time.time()
@@ -342,6 +353,9 @@ class GrandpashaSession:
         self.pages[feed] = page
         self.page_urls[feed] = url
         self.last_navigation[feed] = time.time()
+        if _is_challenge(page):
+            self._mark_challenge(feed)
+            return
         self.tab_status[feed] = "open"
         self.tab_error[feed] = None
         log(feed.upper(), f"tab open {url}")
@@ -352,6 +366,10 @@ class GrandpashaSession:
         except Exception:
             return
         self._note_path(feed, url)
+        if _challenge_url(url):
+            self._mark_challenge(feed)
+        if is_odds_request(url) and self.tab_status.get(feed) == "challenge":
+            self._clear_challenge(feed)
         if not is_odds_request(url):
             return
         try:
@@ -386,6 +404,38 @@ class GrandpashaSession:
         seen.append(path)
         if len(seen) <= 12:
             log(feed.upper(), f"page request {path}")
+
+    def _mark_challenge(self, feed: str) -> None:
+        now = time.time()
+        self._last_challenge_hit[feed] = now
+        if self.tab_status.get(feed) == "challenge":
+            return
+        self.tab_status[feed] = "challenge"
+        self.tab_error[feed] = None
+        self.challenge_since[feed] = now
+        log(feed.upper(), "cloudflare challenge, waiting without reload")
+
+    def _poll_challenge(self, feed: str) -> None:
+        page = self.pages.get(feed)
+        if page is None or _closed(page):
+            self.tab_status[feed] = "error"
+            self.tab_error[feed] = "tab closed during challenge"
+            return
+        now = time.time()
+        if _is_challenge(page) or now - self._last_challenge_hit.get(feed, 0.0) < challenge_quiet():
+            if now - self._last_challenge_log.get(feed, 0.0) >= 15:
+                self._last_challenge_log[feed] = now
+                log(feed.upper(), "still waiting for cloudflare, tab left idle")
+            return
+        self._clear_challenge(feed)
+
+    def _clear_challenge(self, feed: str) -> None:
+        if self.tab_status.get(feed) != "challenge":
+            return
+        self.tab_status[feed] = "open"
+        self.tab_error[feed] = None
+        self.challenge_since[feed] = None
+        log(feed.upper(), "challenge cleared, intercepting")
 
     def _reuse_page(self, feed: str):
         """Use a GrandPasha tab already open in the shared Chrome."""
@@ -432,6 +482,29 @@ def _cdp_alive(endpoint: str) -> bool:
             return getattr(response, "status", 200) == 200
     except Exception:
         return False
+
+
+def _challenge_url(url: str) -> bool:
+    lowered = (url or "").lower()
+    return "cdn-cgi/challenge" in lowered or "/cdn-cgi/" in lowered or "challenges.cloudflare" in lowered
+
+
+def _is_challenge(page) -> bool:
+    try:
+        url = page.url or ""
+    except Exception:
+        url = ""
+    if _challenge_url(url):
+        return True
+    title = ""
+    titled = getattr(page, "title", None)
+    if callable(titled):
+        try:
+            title = titled() or ""
+        except Exception:
+            title = ""
+    lowered = title.lower()
+    return any(marker in lowered for marker in ("just a moment", "cloudflare", "checking your browser", "bir dakika"))
 
 
 def _closed(page) -> bool:
