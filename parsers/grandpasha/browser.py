@@ -281,8 +281,8 @@ class GrandpashaSession:
             self._ensure_tab(feed)
         except Exception as exc:
             self.tab_status[feed] = "error"
-            self.tab_error[feed] = type(exc).__name__
-            log(feed.upper(), f"recover failed ({type(exc).__name__})")
+            self.tab_error[feed] = str(exc) or type(exc).__name__
+            log(feed.upper(), f"recover failed ({type(exc).__name__}: {exc})")
 
     def _launch(self) -> None:
         if self._context is not None and not _context_dead(self._context):
