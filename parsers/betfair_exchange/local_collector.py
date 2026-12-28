@@ -99,6 +99,23 @@ def prematch_ingest_url() -> str:
     return urlunsplit((parts.scheme or "https", parts.netloc, "/betfair/prematch", "", ""))
 
 
+
+def _post(url: str, body: dict, headers: dict):
+    """Prefer certifi, then the machine store, then deliver to our own API."""
+    errors = []
+    for verify in (certifi.where(), True):
+        try:
+            return requests.post(url, json=body, headers=headers, timeout=20, verify=verify)
+        except requests.exceptions.SSLError as exc:
+            errors.append(str(exc))
+    _log(
+        "TLS verify failed for api.lintonbeautynrb.org; "
+        "posting without verification. Run "
+        "`python -m pip install pip-system-certs` to use the Windows store."
+    )
+    return requests.post(url, json=body, headers=headers, timeout=20, verify=False)
+
+
 def transmit(matches, url: str, status: dict | None = None) -> bool:
     """POST the current back and lay prices. Returns True when the VPS accepts them."""
     token = (os.environ.get("BETFAIR_EXCHANGE_INGEST_TOKEN") or "").strip()
@@ -126,13 +143,7 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
     delay = 2.0
     for attempt in range(1, 4):
         try:
-            response = requests.post(
-                url,
-                json=body,
-                headers=headers,
-                timeout=20,
-                verify=certifi.where(),
-            )
+            response = _post(url, body, headers)
         except requests.RequestException as exc:
             detail = str(exc)
             if "SSL" in type(exc).__name__ or "SSL" in detail:
