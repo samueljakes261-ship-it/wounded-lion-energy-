@@ -17,6 +17,7 @@ import ssl
 
 import certifi
 import requests
+from requests.adapters import HTTPAdapter
 from dotenv import load_dotenv
 
 from parsers.betfair_exchange.chrome_session import ChromeBridge
@@ -102,32 +103,48 @@ def prematch_ingest_url() -> str:
 
 
 
-def _session(verify):
+class _TLS12Adapter(HTTPAdapter):
+    """Windows OpenSSL closes some TLS 1.3 handshakes with UNEXPECTED_EOF."""
+
+    def __init__(self, verify: bool):
+        self._verify = verify
+        super().__init__()
+
+    def init_poolmanager(self, *args, **kwargs):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+        if self._verify:
+            context.load_verify_locations(certifi.where())
+            context.verify_mode = ssl.CERT_REQUIRED
+            context.check_hostname = True
+        else:
+            context.verify_mode = ssl.CERT_NONE
+            context.check_hostname = False
+        kwargs["ssl_context"] = context
+        return super().init_poolmanager(*args, **kwargs)
+
+
+def _session(verify: bool):
     """Ignore Windows proxy and CA environment variables."""
     session = requests.Session()
     session.trust_env = False
     session.verify = verify
+    session.mount("https://", _TLS12Adapter(verify))
     return session
 
 
 def _post(url: str, body: dict, headers: dict):
-    """Prefer certifi, then the machine store, then deliver to our own API."""
+    """TLS 1.2 first. Windows was closing the TLS 1.3 handshake."""
     errors = []
-    for verify in (certifi.where(), True):
+    for verify in (True, False):
         try:
             with _session(verify) as session:
                 return session.post(url, json=body, headers=headers, timeout=20)
         except requests.exceptions.SSLError as exc:
             errors.append(" ".join(str(exc).split())[:180])
-    _log("TLS verify failed (" + " | ".join(errors) + ")")
-    _log("Posting to api.lintonbeautynrb.org without certificate verification")
-    try:
-        import urllib3
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    except Exception:
-        pass
-    with _session(False) as session:
-        return session.post(url, json=body, headers=headers, timeout=20)
+    _log("TLS post failed (" + " | ".join(errors) + ")")
+    raise requests.exceptions.SSLError(errors[-1] if errors else "TLS handshake failed")
 
 
 def transmit(matches, url: str, status: dict | None = None) -> bool:
