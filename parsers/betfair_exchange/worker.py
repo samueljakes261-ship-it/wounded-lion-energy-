@@ -186,8 +186,13 @@ class ExchangeWorker:
     def _discover(self) -> None:
         payload = self._transport.discover(in_play_only=self.in_play)
         markets = parse_catalogue(payload)
+        raw = len(markets)
         if self.in_play:
-            markets = [market for market in markets if market.inplay]
+            flagged = [market for market in markets if market.inplay]
+            # A search that already asked for in-play can return the rows
+            # without the flag. Keep them rather than reporting an empty book.
+            markets = flagged or markets
+            log(self.lane, f"discovery raw={raw} inplay_flagged={len(flagged)} kept={len(markets)}")
         else:
             markets = [market for market in markets if not market.inplay]
         self._book.replace_catalogue(markets)

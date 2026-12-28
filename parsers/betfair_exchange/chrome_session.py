@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from parsers.betfair_exchange.constants import PAGE_URL, PREMATCH_PAGE_URLS
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, discover_app_key
+from parsers.betfair_exchange.urls import facet_url, search_body
 
 _FETCH = """
 async ({url, method, body, headers}) => {
@@ -468,20 +469,15 @@ class ChromeSession:
         if method == "POST" and "facet/v1/search" in url:
             if self._live_template is None and self._facet_post is None:
                 self.open_live_page()
-            template = self._live_template or {
-                "url": self._facet_url,
-                "post": self._facet_post,
-                "headers": self._facet_headers,
-            }
-            url, send_body = facet_request(
-                template.get("url"),
-                template.get("post"),
-                url,
-                body,
-                in_play_only=True,
-            )
+            template = self._live_template or {}
+            # The page-load search is the upcoming list. Flipping inPlayOnly
+            # on it still excludes matches that have already started. Post the
+            # clean in-play search from the live page instead.
+            url = template.get("url") or facet_url(key)
+            send_body = search_body(in_play_only=True)
             extra.update(template.get("headers") or {})
             extra["X-Application"] = key
+            print("[BETFAIR LOCAL] Live search inPlayOnly=true", flush=True)
         headers = request_headers(extra, method=method)
         self._ignore_capture = True
         try:

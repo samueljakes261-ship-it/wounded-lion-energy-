@@ -207,7 +207,8 @@ def test_session_sends_the_page_search_instead_of_the_rejected_body():
         {"filter": {"inPlayOnly": True, "contentGroup": {"regionCode": "RO"}}},
     )
     assert sent["body"]["filter"]["inPlayOnly"] is True
-    assert sent["body"]["filter"]["region"] == "keep-me"
+    assert sent["body"]["filter"]["eventTypeIds"] == [1]
+    assert "region" not in sent["body"]["filter"]
     names = [str(key).lower() for key in sent["headers"]]
     assert names.count("content-type") == 1
     assert "cookie" not in names
