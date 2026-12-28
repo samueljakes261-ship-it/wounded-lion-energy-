@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import ssl
+
 import certifi
 import requests
 from dotenv import load_dotenv
@@ -100,20 +102,32 @@ def prematch_ingest_url() -> str:
 
 
 
+def _session(verify):
+    """Ignore Windows proxy and CA environment variables."""
+    session = requests.Session()
+    session.trust_env = False
+    session.verify = verify
+    return session
+
+
 def _post(url: str, body: dict, headers: dict):
     """Prefer certifi, then the machine store, then deliver to our own API."""
     errors = []
     for verify in (certifi.where(), True):
         try:
-            return requests.post(url, json=body, headers=headers, timeout=20, verify=verify)
+            with _session(verify) as session:
+                return session.post(url, json=body, headers=headers, timeout=20)
         except requests.exceptions.SSLError as exc:
-            errors.append(str(exc))
-    _log(
-        "TLS verify failed for api.lintonbeautynrb.org; "
-        "posting without verification. Run "
-        "`python -m pip install pip-system-certs` to use the Windows store."
-    )
-    return requests.post(url, json=body, headers=headers, timeout=20, verify=False)
+            errors.append(" ".join(str(exc).split())[:180])
+    _log("TLS verify failed (" + " | ".join(errors) + ")")
+    _log("Posting to api.lintonbeautynrb.org without certificate verification")
+    try:
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    except Exception:
+        pass
+    with _session(False) as session:
+        return session.post(url, json=body, headers=headers, timeout=20)
 
 
 def transmit(matches, url: str, status: dict | None = None) -> bool:
@@ -145,14 +159,8 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
         try:
             response = _post(url, body, headers)
         except requests.RequestException as exc:
-            detail = str(exc)
-            if "SSL" in type(exc).__name__ or "SSL" in detail:
-                detail = (
-                    f"{type(exc).__name__}: certificate verification failed "
-                    f"talking to {url}. On this machine run "
-                    f"`python -m pip install --upgrade certifi` and retry."
-                )
-            _log(f"Betfair post failed ({detail}); retry {attempt}/3")
+            detail = " ".join(str(exc).split())[:220]
+            _log(f"Betfair post failed ({type(exc).__name__}: {detail}); retry {attempt}/3")
         else:
             detail = " ".join((response.text or "").split())[:180]
             if response.status_code == 200:
