@@ -52,3 +52,30 @@ def test_turkish_champions_league_name_translates():
     left = _row("GrandPasha", "Real Madrid", "Manchester City", "Şampiyonlar Ligi", kickoff)
     right = _row("Betfair", "Real Madrid", "Man City", "Champions League", kickoff)
     assert matcher.is_same_event(left, right)
+
+
+def test_abbreviation_pairs_when_kickoff_and_league_agree():
+    matcher = EventMatcher()
+    kickoff = datetime(2026, 12, 28, 17, 0, tzinfo=timezone.utc)
+    left = _row("GrandPasha", "Manchester City", "Arsenal", "İngiltere Premier Lig", kickoff)
+    right = _row("Betfair", "Man City", "Arsenal", "English Premier League", kickoff)
+    assert matcher.confidence(left, right) == "high"
+    assert matcher.is_same_event(left, right)
+
+
+def test_same_prefix_different_club_is_uncertain_not_accepted():
+    matcher = EventMatcher()
+    kickoff = datetime(2026, 12, 28, 17, 0, tzinfo=timezone.utc)
+    left = _row("GrandPasha", "Man City", "Arsenal", "Premier League", kickoff)
+    right = _row("Betfair", "Man United", "Arsenal", "Premier League", kickoff)
+    assert matcher.confidence(left, right) == "uncertain"
+    assert matcher.is_same_event(left, right) is False
+
+
+def test_kickoff_within_five_minutes_still_pairs():
+    matcher = EventMatcher()
+    left_time = datetime(2026, 12, 28, 17, 0, tzinfo=timezone.utc)
+    right_time = datetime(2026, 12, 28, 17, 4, tzinfo=timezone.utc)
+    left = _row("GrandPasha", "Arsenal", "Chelsea", "Premier League", left_time)
+    right = _row("Betfair", "Arsenal", "Chelsea", "Premier League", right_time)
+    assert matcher.is_same_event(left, right)

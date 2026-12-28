@@ -61,9 +61,13 @@ class MatchFinder:
             feed = getattr(match, "feed_type", "live") or "live"
             home_prefix = self.matcher.name_prefix(match.home_team)
             away_prefix = self.matcher.name_prefix(match.away_team)
-            key = (sport, feed, arb_group_key(match), home_prefix, away_prefix)
+            family = arb_group_key(match)
+            key = (sport, feed, family, home_prefix, away_prefix)
+            swap = (sport, feed, family, away_prefix, home_prefix)
             keys.append(key)
             buckets[key].append(index)
+            if swap != key:
+                buckets[swap].append(index)
 
         matched_events = []
         used = set()
@@ -80,9 +84,14 @@ class MatchFinder:
                 market=match.market,
             )
             event.add_match(match)
+            event.canonical_id = self.matcher.canonical_id(match)
             used.add(i)
 
-            for j in buckets[keys[i]]:
+            family = arb_group_key(match)
+            sport, feed, home_prefix, away_prefix = self.matcher.same_event_key(match)
+            candidate_indexes = set(buckets[(sport, feed, family, home_prefix, away_prefix)])
+            candidate_indexes.update(buckets.get((sport, feed, family, away_prefix, home_prefix), ()))
+            for j in sorted(candidate_indexes):
                 if j <= i or j in used:
                     continue
                 other = matches[j]
