@@ -119,8 +119,8 @@ class _TLS12Adapter(HTTPAdapter):
             context.verify_mode = ssl.CERT_REQUIRED
             context.check_hostname = True
         else:
-            context.verify_mode = ssl.CERT_NONE
             context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
         kwargs["ssl_context"] = context
         return super().init_poolmanager(*args, **kwargs)
 
