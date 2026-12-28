@@ -128,7 +128,6 @@ def _curl_post(url: str, body: dict, headers: dict, insecure: bool):
         curl,
         "--silent",
         "--show-error",
-        "--tlsv1.2",
         "--ssl-no-revoke",
         "--max-time",
         "25",
@@ -168,8 +167,27 @@ def _curl_post(url: str, body: dict, headers: dict, insecure: bool):
     return _CurlResponse(code, text)
 
 
+def _probe(url: str) -> None:
+    """One plain status check, so a dead path is obvious."""
+    curl = shutil.which("curl") or shutil.which("curl.exe")
+    if not curl:
+        return
+    status_url = url.split("/betfair/", 1)[0] + "/status"
+    completed = subprocess.run(
+        [curl, "--silent", "--ssl-no-revoke", "--max-time", "15", "--output", "NUL", "--write-out", "%{http_code}", status_url],
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+    _log(f"API status probe {status_url} -> {(completed.stdout or b'').decode().strip() or completed.returncode} {detail}")
+
+
 def _post(url: str, body: dict, headers: dict):
-    """Use Windows curl. Python's OpenSSL closes this handshake."""
+    """Use Windows curl without forcing a TLS version."""
+    if not getattr(_post, "probed", False):
+        _probe(url)
+        _post.probed = True
     errors = []
     for insecure in (False, True):
         try:
