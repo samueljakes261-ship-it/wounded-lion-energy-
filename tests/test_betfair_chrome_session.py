@@ -206,9 +206,8 @@ def test_session_sends_the_page_search_instead_of_the_rejected_body():
         "https://scan-inbf.betfair.ro/www/sports/navigation/facet/v1/search?_ak=fallback",
         {"filter": {"inPlayOnly": True, "contentGroup": {"regionCode": "RO"}}},
     )
-    assert sent["body"]["filter"]["inPlayOnly"] is True
-    assert sent["body"]["filter"]["eventTypeIds"] == [1]
-    assert "region" not in sent["body"]["filter"]
+    assert sent["body"]["filter"]["region"] == "keep-me"
+    assert sent["url"].startswith("https://scan-inbf.betfair.ro/")
     names = [str(key).lower() for key in sent["headers"]]
     assert names.count("content-type") == 1
     assert "cookie" not in names
@@ -318,6 +317,7 @@ def test_prematch_pages_are_opened_and_catalogues_merge():
     )
     session.connect()
     count = session.open_prematch_tabs()
+    from parsers.betfair_exchange.constants import INPLAY_PAGE_URL
     assert count == len(PREMATCH_PAGE_URLS)
-    assert [page.url for page in opened] == list(PREMATCH_PAGE_URLS)
+    assert [page.url for page in opened] == list(PREMATCH_PAGE_URLS) + [INPLAY_PAGE_URL]
     assert len(session._captured) == len(PREMATCH_PAGE_URLS)

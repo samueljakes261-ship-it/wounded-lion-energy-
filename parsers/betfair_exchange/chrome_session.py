@@ -13,7 +13,7 @@ import queue
 import threading
 from urllib.parse import urlsplit
 
-from parsers.betfair_exchange.constants import PAGE_URL, PREMATCH_PAGE_URLS
+from parsers.betfair_exchange.constants import INPLAY_PAGE_URL, PAGE_URL, PREMATCH_PAGE_URLS
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError, discover_app_key
 from parsers.betfair_exchange.urls import facet_url, search_body
 
@@ -42,7 +42,14 @@ def betfair_host(url: str) -> bool:
     return host == "betfair.ro" or host.endswith(".betfair.ro")
 
 
+def _is_inplay_page(url: str) -> bool:
+    text = (url or "").rstrip("/")
+    return text == INPLAY_PAGE_URL.rstrip("/")
+
+
 def _is_prematch_page(url: str) -> bool:
+    if _is_inplay_page(url):
+        return False
     text = (url or "").rstrip("/")
     return any(text == item.rstrip("/") or text.startswith(item.rstrip("/") + "/") for item in PREMATCH_PAGE_URLS)
 
@@ -265,6 +272,12 @@ class ChromeSession:
                 "headers": headers,
                 "page": page_url,
             }
+            if _is_inplay_page(page_url):
+                self._live_template = entry
+                self._facet_url = entry["url"]
+                self._facet_post = post
+                self._facet_headers = headers
+                return
             if _is_prematch_page(page_url):
                 self._store_prematch_template(entry)
                 return
@@ -366,6 +379,33 @@ class ChromeSession:
                 return False
         return self._live_template is not None or self._facet_post is not None
 
+    def _open_catalog_tab(self, url: str, *, capture_for_prematch: bool) -> None:
+        page = self._opener()
+        page.on("request", self._capture)
+        print(f"[BETFAIR LOCAL] Opening {url} in Kolay90 Chrome", flush=True)
+        try:
+            with page.expect_response(
+                lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
+                timeout=20000,
+            ) as caught:
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            response = caught.value
+            text_body = response.text() if hasattr(response, "text") else ""
+            payload = json.loads(text_body) if text_body else None
+            if isinstance(payload, dict) and capture_for_prematch:
+                self._captured.append(payload)
+            print(f"[BETFAIR LOCAL] Captured catalogue from {url}", flush=True)
+        except Exception as exc:
+            print(f"[BETFAIR LOCAL] {url} did not yield a catalogue ({exc})", flush=True)
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            except Exception:
+                pass
+        if capture_for_prematch:
+            self._prematch_pages.append(page)
+        else:
+            self._page = page
+
     def open_prematch_tabs(self) -> int:
         """Open the four prematch pages in this Chrome and keep their searches."""
         if not self._connected:
@@ -402,6 +442,7 @@ class ChromeSession:
                     pass
             self._prematch_pages.append(page)
             opened += 1
+        self._open_catalog_tab(INPLAY_PAGE_URL, capture_for_prematch=False)
         self._prematch_opened = True
         return opened
 
@@ -467,17 +508,21 @@ class ChromeSession:
         if prematch_search:
             return self._discover_prematch(key)
         if method == "POST" and "facet/v1/search" in url:
-            if self._live_template is None and self._facet_post is None:
-                self.open_live_page()
+            if self._live_template is None:
+                self._open_catalog_tab(INPLAY_PAGE_URL, capture_for_prematch=False)
             template = self._live_template or {}
-            # The page-load search is the upcoming list. Flipping inPlayOnly
-            # on it still excludes matches that have already started. Post the
-            # clean in-play search from the live page instead.
-            url = template.get("url") or facet_url(key)
-            send_body = search_body(in_play_only=True)
+            if template.get("post"):
+                url = template["url"]
+                try:
+                    send_body = json.loads(template["post"])
+                except (TypeError, json.JSONDecodeError):
+                    send_body = search_body(in_play_only=True)
+            else:
+                url = template.get("url") or facet_url(key)
+                send_body = search_body(in_play_only=True)
             extra.update(template.get("headers") or {})
             extra["X-Application"] = key
-            print("[BETFAIR LOCAL] Live search inPlayOnly=true", flush=True)
+            print("[BETFAIR LOCAL] Live search from in-play tab", flush=True)
         headers = request_headers(extra, method=method)
         self._ignore_capture = True
         try:

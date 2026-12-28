@@ -21,6 +21,7 @@ PREMATCH_PAGE_URLS = (
     "https://www.betfair.ro/exchange/plus/en/football-betting-1/tomorrow",
     "https://www.betfair.ro/exchange/plus/en/football-betting-1/future",
 )
+INPLAY_PAGE_URL = "https://www.betfair.ro/exchange/plus/en/football-betting-1/inplay"
 
 CURRENCY = "RON"
 LOCALE = "ro"
