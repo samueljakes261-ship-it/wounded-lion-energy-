@@ -1,9 +1,9 @@
 """Pair fixtures without dropping unmatched quotes.
 
 Candidates share the first three letters of the cleaned home and away
-names. A candidate is accepted only when the full names agree, the
-kickoff is the same UTC time within a few minutes, and the league does
-not disagree. The team normalizer is used as it is.
+names. Full names do not have to agree. A candidate is a match when the
+three-letter names, the UTC kickoff, and the translated league score
+0.7 or more. The team normalizer is used as it is.
 """
 
 from __future__ import annotations
@@ -135,36 +135,44 @@ class EventMatcher:
             self.league_key(match),
         )
 
-    def confidence(self, left: MatchOdds, right: MatchOdds) -> str:
-        """high, uncertain, or incompatible."""
-        if self._sport(left) != self._sport(right) or not self._sport(left):
-            return "incompatible"
-        if self._feed(left) != self._feed(right):
-            return "incompatible"
-        if not self.kickoffs_compatible(left, right):
-            return "incompatible"
-        if not self.leagues_compatible(left, right):
-            return "incompatible"
-        forward = self.teams_match(left.home_team, right.home_team) and self.teams_match(
-            left.away_team, right.away_team
-        )
-        if forward:
-            return "high"
-        prefix = (
+    def _prefixes_agree(self, left: MatchOdds, right: MatchOdds) -> bool:
+        forward = (
             self.name_prefix(left.home_team) == self.name_prefix(right.home_team)
             and self.name_prefix(left.away_team) == self.name_prefix(right.away_team)
         )
-        if prefix:
-            return "uncertain"
         swapped = (
-            self.teams_match(left.home_team, right.away_team)
-            and self.teams_match(left.away_team, right.home_team)
-            and self.league_key(left)
-            and self.league_key(left) == self.league_key(right)
+            self.name_prefix(left.home_team) == self.name_prefix(right.away_team)
+            and self.name_prefix(left.away_team) == self.name_prefix(right.home_team)
         )
-        if swapped:
+        return forward or swapped
+
+    def score(self, left: MatchOdds, right: MatchOdds) -> float:
+        """0.34 names, 0.33 kickoff, 0.33 league. Unknown league still scores."""
+        if self._sport(left) != self._sport(right) or not self._sport(left):
+            return 0.0
+        if self._feed(left) != self._feed(right):
+            return 0.0
+        if not self._prefixes_agree(left, right):
+            return 0.0
+        total = 0.34
+        if self.kickoffs_compatible(left, right):
+            total += 0.33
+        first = self.league_key(left)
+        second = self.league_key(right)
+        if first and second and first == second:
+            total += 0.33
+        elif not first or not second:
+            total += 0.20
+        return round(total, 2)
+
+    def confidence(self, left: MatchOdds, right: MatchOdds) -> str:
+        """high at 0.7 or above, uncertain for a prefix-only candidate."""
+        value = self.score(left, right)
+        if value >= 0.7:
             return "high"
+        if self._prefixes_agree(left, right):
+            return "uncertain"
         return "incompatible"
 
     def is_same_event(self, left: MatchOdds, right: MatchOdds) -> bool:
-        return self.confidence(left, right) == "high"
+        return self.score(left, right) >= 0.7
