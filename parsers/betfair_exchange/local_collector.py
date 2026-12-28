@@ -193,6 +193,11 @@ def main() -> int:
         _log(f"Kolay90 Chrome did not attach ({exc})")
         return 1
     try:
+        live_ready = bridge.call(lambda session: session.open_live_page())
+        _log(f"Live page search captured: {bool(live_ready)}")
+    except Exception as exc:
+        _log(f"Live page did not open ({exc})")
+    try:
         opened = bridge.call(lambda session: session.open_prematch_tabs())
         _log(f"Prematch tabs open: {opened}")
     except Exception as exc:

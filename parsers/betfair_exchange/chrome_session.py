@@ -41,6 +41,11 @@ def betfair_host(url: str) -> bool:
     return host == "betfair.ro" or host.endswith(".betfair.ro")
 
 
+def _is_prematch_page(url: str) -> bool:
+    text = (url or "").rstrip("/")
+    return any(text == item.rstrip("/") or text.startswith(item.rstrip("/") + "/") for item in PREMATCH_PAGE_URLS)
+
+
 def on_exchange_site(url: str) -> bool:
     parsed = urlsplit(url or "")
     host = (parsed.hostname or "").lower()
@@ -209,6 +214,7 @@ class ChromeSession:
         self._facet_url: str | None = None
         self._facet_post: str | None = None
         self._facet_headers: dict = {}
+        self._live_template: dict | None = None
         self._facet_templates: list[dict] = []
         self._captured: list[dict] = []
         self._ignore_capture = False
@@ -247,18 +253,26 @@ class ChromeSession:
         post = request_post_text(request)
         if method == "POST" and "facet/v1/search" in url and post:
             headers = kept_headers(getattr(request, "headers", None))
-            if self._facet_post is None:
-                self._facet_url = url.split("#", 1)[0]
-                self._facet_post = post
-                self._facet_headers = headers
-            if not any(item["post"] == post for item in self._facet_templates):
-                self._facet_templates.append(
-                    {
-                        "url": url.split("#", 1)[0],
-                        "post": post,
-                        "headers": headers,
-                    }
-                )
+            page_url = ""
+            try:
+                page_url = request.frame.page.url or ""
+            except Exception:
+                page_url = ""
+            entry = {
+                "url": url.split("#", 1)[0],
+                "post": post,
+                "headers": headers,
+                "page": page_url,
+            }
+            if _is_prematch_page(page_url):
+                self._store_prematch_template(entry)
+                return
+            # Live only. A today/tomorrow/future search must not become the
+            # in-play template: flipping inPlayOnly on those bodies returns nothing.
+            self._facet_url = entry["url"]
+            self._facet_post = post
+            self._facet_headers = headers
+            self._live_template = entry
 
     def _scan(self) -> str | None:
         if self._seen:
@@ -322,6 +336,34 @@ class ChromeSession:
             if self._facet_post:
                 return
             self._page.wait_for_timeout(500)
+
+    def _store_prematch_template(self, entry: dict) -> None:
+        page = (entry.get("page") or "").rstrip("/")
+        for index, existing in enumerate(self._facet_templates):
+            if (existing.get("page") or "").rstrip("/") == page and page:
+                self._facet_templates[index] = entry
+                return
+        if not any(item["post"] == entry["post"] for item in self._facet_templates):
+            self._facet_templates.append(entry)
+
+    def open_live_page(self) -> bool:
+        """Open the football page that previously supplied the in-play search."""
+        if not self._connected:
+            self.connect()
+        print(f"[BETFAIR LOCAL] Opening live page {PAGE_URL}", flush=True)
+        try:
+            with self._page.expect_response(
+                lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
+                timeout=20000,
+            ):
+                self._page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:
+            print(f"[BETFAIR LOCAL] Live page search was not captured ({exc})", flush=True)
+            try:
+                self._page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=45000)
+            except Exception:
+                return False
+        return self._live_template is not None or self._facet_post is not None
 
     def open_prematch_tabs(self) -> int:
         """Open the four prematch pages in this Chrome and keep their searches."""
@@ -424,15 +466,21 @@ class ChromeSession:
         if prematch_search:
             return self._discover_prematch(key)
         if method == "POST" and "facet/v1/search" in url:
-            self._wait_for_page_search()
+            if self._live_template is None and self._facet_post is None:
+                self.open_live_page()
+            template = self._live_template or {
+                "url": self._facet_url,
+                "post": self._facet_post,
+                "headers": self._facet_headers,
+            }
             url, send_body = facet_request(
-                self._facet_url,
-                self._facet_post,
+                template.get("url"),
+                template.get("post"),
                 url,
                 body,
-                in_play_only=bool((body or {}).get("filter", {}).get("inPlayOnly")),
+                in_play_only=True,
             )
-            extra.update(self._facet_headers)
+            extra.update(template.get("headers") or {})
             extra["X-Application"] = key
         headers = request_headers(extra, method=method)
         self._ignore_capture = True
@@ -471,7 +519,7 @@ class ChromeBridge:
     def call(self, func):
         done = {"event": threading.Event()}
         self._jobs.put((func, done))
-        if not done["event"].wait(40):
+        if not done["event"].wait(120):
             raise FetchError("Kolay90 Chrome did not answer")
         if "error" in done:
             raise done["error"]

@@ -2102,6 +2102,13 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
         remote_exchange = None
     if remote_exchange is not None:
         matches.extend(remote_exchange["matches"])
+        exchange_rows = [
+            match for match in remote_exchange["matches"] if str(match.side or "BACK").upper() != "LAY"
+        ]
+        print(
+            f"[EXCHANGE PREMATCH] loaded {len(remote_exchange['matches'])} quotes "
+            f"({len(exchange_rows)} back) into the prematch pool"
+        )
     else:
         try:
             matches.extend(prematch_quotes())
@@ -2126,6 +2133,19 @@ def _run_prematch_tick(bankroll, now_dt, live_matches=None):
     try:
         matched_events, opportunities, over_under = build_prematch_opportunities(
             matches, bankroll=bankroll
+        )
+
+        betfair_events = [
+            event for event in matched_events
+            if any(str(match.bookmaker).lower() == "betfair" for match in event.matches)
+        ]
+        cross = [
+            event for event in betfair_events
+            if len({match.bookmaker for match in event.matches}) > 1
+        ]
+        print(
+            f"[EXCHANGE PREMATCH] matched events with Betfair={len(betfair_events)} "
+            f"cross-book={len(cross)}"
         )
     except Exception as exc:
         print(
