@@ -59,11 +59,9 @@ class MatchFinder:
             if sport == "soccer":
                 sport = "football"
             feed = getattr(match, "feed_type", "live") or "live"
-            home = self.matcher.normalize_team(match.home_team).split()
-            away = self.matcher.normalize_team(match.away_team).split()
-            home_token = home[0] if home else ""
-            away_token = away[0] if away else ""
-            key = (sport, feed, arb_group_key(match), home_token, away_token)
+            home_prefix = self.matcher.name_prefix(match.home_team)
+            away_prefix = self.matcher.name_prefix(match.away_team)
+            key = (sport, feed, arb_group_key(match), home_prefix, away_prefix)
             keys.append(key)
             buckets[key].append(index)
 

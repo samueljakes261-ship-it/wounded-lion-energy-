@@ -11,6 +11,9 @@ from __future__ import annotations
 import os
 from difflib import SequenceMatcher
 
+from datetime import timezone
+
+from engine.competition_normalizer import CompetitionNormalizer
 from engine.normalizer import TeamNameNormalizer
 from models.match import MatchOdds
 
@@ -34,6 +37,7 @@ class EventMatcher:
 
     def __init__(self, threshold: float | None = None):
         self.normalizer = TeamNameNormalizer()
+        self.competitions = CompetitionNormalizer()
         self.threshold = DEFAULT_TEAM_THRESHOLD if threshold is None else threshold
 
     def _prefix(self, team: str) -> str:
@@ -88,7 +92,62 @@ class EventMatcher:
             self.normalize_team(match.away_team),
         )
 
+    def name_prefix(self, team: str) -> str:
+        """First three characters of the cleaned team name."""
+        name = self.normalize_team(team)
+        return name[:3]
+
+    def kickoff_key(self, match: MatchOdds):
+        """Kickoff in UTC, to the minute. Naive times are treated as UTC."""
+        stamp = getattr(match, "start_time", None)
+        if stamp is None:
+            return None
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        stamp = stamp.astimezone(timezone.utc)
+        return (stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute)
+
+    def league_key(self, match: MatchOdds) -> str:
+        return self.competitions.normalize(getattr(match, "competition", "") or "")
+
     def is_same_event(self, match1: MatchOdds, match2: MatchOdds) -> bool:
+        """Pair on prefix, UTC kickoff, and league.
+
+        Home and away must share their first three cleaned characters.
+        Kickoff must be the same UTC minute. League names must be the
+        same after Turkish names are translated. A missing league on
+        one side does not reject the pair.
+        """
+        sport1 = (match1.sport or "").lower()
+        sport2 = (match2.sport or "").lower()
+        if sport1 == "soccer":
+            sport1 = "football"
+        if sport2 == "soccer":
+            sport2 = "football"
+        if sport1 != sport2 or not sport1:
+            return False
+        feed1 = getattr(match1, "feed_type", "live") or "live"
+        feed2 = getattr(match2, "feed_type", "live") or "live"
+        if feed1 != feed2:
+            return False
+        kickoff = self.kickoff_key(match1)
+        if kickoff is None or kickoff != self.kickoff_key(match2):
+            return False
+        league1 = self.league_key(match1)
+        league2 = self.league_key(match2)
+        if league1 and league2 and league1 != league2:
+            return False
+        home = self.name_prefix(match1.home_team) == self.name_prefix(match2.home_team)
+        away = self.name_prefix(match1.away_team) == self.name_prefix(match2.away_team)
+        if home and away:
+            return True
+        swapped = (
+            self.name_prefix(match1.home_team) == self.name_prefix(match2.away_team)
+            and self.name_prefix(match1.away_team) == self.name_prefix(match2.home_team)
+        )
+        return swapped
+
+    def _legacy_is_same_event(self, match1: MatchOdds, match2: MatchOdds) -> bool:
         sport1 = (match1.sport or "").lower()
         sport2 = (match2.sport or "").lower()
         if sport1 == "soccer":
