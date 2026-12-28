@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import certifi
 import requests
 from dotenv import load_dotenv
 
@@ -125,7 +126,13 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
     delay = 2.0
     for attempt in range(1, 4):
         try:
-            response = requests.post(url, json=body, headers=headers, timeout=20)
+            response = requests.post(
+                url,
+                json=body,
+                headers=headers,
+                timeout=20,
+                verify=certifi.where(),
+            )
         except requests.RequestException as exc:
             detail = str(exc)
             if "SSL" in type(exc).__name__ or "SSL" in detail:
