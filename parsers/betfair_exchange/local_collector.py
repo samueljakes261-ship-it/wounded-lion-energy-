@@ -13,7 +13,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import shutil
 import ssl
+import subprocess
+import tempfile
 
 import certifi
 import requests
@@ -103,48 +106,77 @@ def prematch_ingest_url() -> str:
 
 
 
-class _TLS12Adapter(HTTPAdapter):
-    """Windows OpenSSL closes some TLS 1.3 handshakes with UNEXPECTED_EOF."""
+class _CurlResponse:
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        self.text = text
 
-    def __init__(self, verify: bool):
-        self._verify = verify
-        super().__init__()
-
-    def init_poolmanager(self, *args, **kwargs):
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.maximum_version = ssl.TLSVersion.TLSv1_2
-        if self._verify:
-            context.load_verify_locations(certifi.where())
-            context.verify_mode = ssl.CERT_REQUIRED
-            context.check_hostname = True
-        else:
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
-        kwargs["ssl_context"] = context
-        return super().init_poolmanager(*args, **kwargs)
+    def json(self):
+        return json.loads(self.text or "{}")
 
 
-def _session(verify: bool):
-    """Ignore Windows proxy and CA environment variables."""
-    session = requests.Session()
-    session.trust_env = False
-    session.verify = verify
-    session.mount("https://", _TLS12Adapter(verify))
-    return session
+def _curl_post(url: str, body: dict, headers: dict, insecure: bool):
+    curl = shutil.which("curl") or shutil.which("curl.exe")
+    if not curl:
+        raise requests.exceptions.SSLError("curl.exe is not on PATH")
+    payload = json.dumps(body).encode("utf-8")
+    with tempfile.NamedTemporaryFile(delete=False) as handle:
+        handle.write(payload)
+        path = handle.name
+    command = [
+        curl,
+        "--silent",
+        "--show-error",
+        "--tlsv1.2",
+        "--ssl-no-revoke",
+        "--max-time",
+        "25",
+        "--output",
+        "-",
+        "--write-out",
+        "\n%{http_code}",
+        "--header",
+        "Content-Type: application/json",
+    ]
+    for name, value in headers.items():
+        command.extend(["--header", f"{name}: {value}"])
+    if insecure:
+        command.append("--insecure")
+    command.extend(["--data-binary", f"@{path}", url])
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    output = (completed.stdout or b"").decode("utf-8", "replace")
+    if completed.returncode != 0:
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
+        raise requests.exceptions.SSLError(detail or f"curl exit {completed.returncode}")
+    text, _, status = output.rpartition("\n")
+    try:
+        code = int(status.strip() or "0")
+    except ValueError:
+        text, code = output, 0
+    return _CurlResponse(code, text)
 
 
 def _post(url: str, body: dict, headers: dict):
-    """TLS 1.2 first. Windows was closing the TLS 1.3 handshake."""
+    """Use Windows curl. Python's OpenSSL closes this handshake."""
     errors = []
-    for verify in (True, False):
+    for insecure in (False, True):
         try:
-            with _session(verify) as session:
-                return session.post(url, json=body, headers=headers, timeout=20)
+            return _curl_post(url, body, headers, insecure)
         except requests.exceptions.SSLError as exc:
             errors.append(" ".join(str(exc).split())[:180])
-    _log("TLS post failed (" + " | ".join(errors) + ")")
-    raise requests.exceptions.SSLError(errors[-1] if errors else "TLS handshake failed")
+    _log("curl post failed (" + " | ".join(errors) + ")")
+    raise requests.exceptions.SSLError(errors[-1] if errors else "curl post failed")
 
 
 def transmit(matches, url: str, status: dict | None = None) -> bool:
