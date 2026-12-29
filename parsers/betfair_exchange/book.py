@@ -84,6 +84,10 @@ class ExchangeBook:
                 if stored is not None:
                     stored.price_error = "request failed"
 
+    def catalogue(self) -> list[StoredMarket]:
+        with self._lock:
+            return list(self._markets.values())
+
     def market_ids(self) -> list[str]:
         with self._lock:
             return list(self._markets)

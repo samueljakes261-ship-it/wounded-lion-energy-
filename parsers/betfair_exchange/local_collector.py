@@ -209,41 +209,49 @@ def _price(value) -> str:
     return f"{number:5.2f}"
 
 
-def report_live(matches) -> None:
-    """Print every in-play match with BACK and LAY for home, draw and away."""
-    grouped: dict[str, dict] = {}
-    for match in matches or []:
-        key = f"{getattr(match, 'home_team', '')}|{getattr(match, 'away_team', '')}"
-        row = grouped.setdefault(
-            key,
-            {
-                "home": getattr(match, "home_team", "") or "?",
-                "away": getattr(match, "away_team", "") or "?",
-                "BACK": None,
-                "LAY": None,
-            },
-        )
-        side = str(getattr(match, "side", "") or "BACK").upper()
-        row[side] = match
-    if not grouped:
-        _log("LIVE board: no in-play matches")
+def report_live(worker) -> None:
+    """Print every discovered in-play match, with BACK and LAY when priced."""
+    rows = worker._book.catalogue() if worker is not None else []
+    if not rows:
+        _log("LIVE board: no in-play matches discovered yet")
         return
-    lines = [f"LIVE board: {len(grouped)} match(es)"]
+    priced = 0
+    lines = [f"LIVE board: {len(rows)} discovered match(es)"]
     lines.append("match                          side   home   draw   away")
-    for row in grouped.values():
-        name = f"{row['home']} vs {row['away']}"
+    for stored in rows:
+        info = stored.info
+        name = f"{info.home or '?'} vs {info.away or '?'}"
         if len(name) > 30:
             name = name[:29] + "…"
-        for side in ("BACK", "LAY"):
-            match = row.get(side)
-            if match is None:
-                lines.append(f"{name:<30} {side:<5}    -      -      -")
-                continue
-            lines.append(
-                f"{name:<30} {side:<5} "
-                f"{_price(match.home_odds)}  {_price(match.draw_odds)}  {_price(match.away_odds)}"
-            )
+        book = stored.book
+        if book is None:
+            lines.append(f"{name:<30} BACK  awaiting prices")
+            lines.append(f"{name:<30} LAY   awaiting prices")
+            lines.append("-" * 62)
+            continue
+        from parsers.betfair_exchange.catalogue import runners_role
+        from parsers.betfair_exchange.prices import best_back, best_lay
+
+        for side, picker in (("BACK", best_back), ("LAY", best_lay)):
+            values = []
+            complete = True
+            for role in ("HOME", "DRAW", "AWAY"):
+                runner = runners_role(info.runners, role)
+                if runner is None:
+                    complete = False
+                    values.append("  -  ")
+                    continue
+                price = picker(book.runners.get(runner.selection_id))
+                if price is None:
+                    complete = False
+                    values.append("  -  ")
+                else:
+                    values.append(_price(price))
+            if complete:
+                priced += 1
+            lines.append(f"{name:<30} {side:<5} {'  '.join(values)}")
         lines.append("-" * 62)
+    lines[0] = f"LIVE board: {len(rows)} discovered, {priced} priced side(s)"
     print("\n".join(lines), flush=True)
 
 
@@ -375,7 +383,7 @@ def main() -> int:
             started = time.monotonic()
             if live_on:
                 live_matches = live.get_matches()
-                report_live(live_matches)
+                report_live(live)
                 transmit(live_matches, live_ingest_url(), live.get_status())
             if prematch_on and time.time() >= next_prematch:
                 transmit(prematch.get_matches(), prematch_ingest_url(), prematch.get_status())
