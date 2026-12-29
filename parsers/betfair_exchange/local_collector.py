@@ -198,6 +198,55 @@ def _post(url: str, body: dict, headers: dict):
     raise requests.exceptions.SSLError(errors[-1] if errors else "curl post failed")
 
 
+
+def _price(value) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "  -  "
+    if number <= 1:
+        return "  -  "
+    return f"{number:5.2f}"
+
+
+def report_live(matches) -> None:
+    """Print every in-play match with BACK and LAY for home, draw and away."""
+    grouped: dict[str, dict] = {}
+    for match in matches or []:
+        key = f"{getattr(match, 'home_team', '')}|{getattr(match, 'away_team', '')}"
+        row = grouped.setdefault(
+            key,
+            {
+                "home": getattr(match, "home_team", "") or "?",
+                "away": getattr(match, "away_team", "") or "?",
+                "BACK": None,
+                "LAY": None,
+            },
+        )
+        side = str(getattr(match, "side", "") or "BACK").upper()
+        row[side] = match
+    if not grouped:
+        _log("LIVE board: no in-play matches")
+        return
+    lines = [f"LIVE board: {len(grouped)} match(es)"]
+    lines.append("match                          side   home   draw   away")
+    for row in grouped.values():
+        name = f"{row['home']} vs {row['away']}"
+        if len(name) > 30:
+            name = name[:29] + "…"
+        for side in ("BACK", "LAY"):
+            match = row.get(side)
+            if match is None:
+                lines.append(f"{name:<30} {side:<5}    -      -      -")
+                continue
+            lines.append(
+                f"{name:<30} {side:<5} "
+                f"{_price(match.home_odds)}  {_price(match.draw_odds)}  {_price(match.away_odds)}"
+            )
+        lines.append("-" * 62)
+    print("\n".join(lines), flush=True)
+
+
 def transmit(matches, url: str, status: dict | None = None) -> bool:
     """POST the current back and lay prices. Returns True when the VPS accepts them."""
     token = (os.environ.get("BETFAIR_EXCHANGE_INGEST_TOKEN") or "").strip()
@@ -325,7 +374,9 @@ def main() -> int:
         while True:
             started = time.monotonic()
             if live_on:
-                transmit(live.get_matches(), live_ingest_url(), live.get_status())
+                live_matches = live.get_matches()
+                report_live(live_matches)
+                transmit(live_matches, live_ingest_url(), live.get_status())
             if prematch_on and time.time() >= next_prematch:
                 transmit(prematch.get_matches(), prematch_ingest_url(), prematch.get_status())
                 next_prematch = time.time() + prematch_every
