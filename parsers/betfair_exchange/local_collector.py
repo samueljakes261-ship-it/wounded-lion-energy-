@@ -49,10 +49,16 @@ def _process_alive(pid: int) -> bool:
     if os.name == "nt":
         import ctypes
         handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
+        if not handle:
+            return False
+        try:
+            size = ctypes.c_ulong(512)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return "python" in buf.value.lower()
             return True
-        return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except (OSError, SystemError):
@@ -67,10 +73,13 @@ def already_running() -> bool:
     try:
         pid = int(path.read_text(encoding="utf-8").strip() or "0")
     except ValueError:
+        path.unlink(missing_ok=True)
         return False
-    if pid == os.getpid():
+    if pid == os.getpid() or not _process_alive(pid):
+        path.unlink(missing_ok=True)
         return False
-    return _process_alive(pid)
+    _log(f"Collector pid {pid} is still running")
+    return True
 
 
 def _claim_pid() -> None:
