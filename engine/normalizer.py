@@ -61,6 +61,9 @@ class TeamNameNormalizer:
         value = self._remove_suffixes(value)
         self._debug("CLUB PREFIXES/SUFFIXES", value, debug)
 
+        value = self._remove_leading_al(value)
+        self._debug("LEADING AL", value, debug)
+
         value = self._normalize_words(value)
         self._debug("WORDS", value, debug)
 
@@ -123,6 +126,13 @@ class TeamNameNormalizer:
             words.pop()
 
         return " ".join(words)
+
+    def _remove_leading_al(self, text: str) -> str:
+        """Drop a leading standalone Arabic article, not an internal 'al'."""
+        words = text.split()
+        if len(words) >= 2 and words[0] == "al":
+            return " ".join(words[1:])
+        return text
 
     def _normalize_words(self, text: str) -> str:
 

@@ -178,32 +178,46 @@ class PrematchBackLayDetector:
             )
         return opportunities
 
-    def _attach_unique_lays(self, events, matches):
-        """Attach a LAY quote only when one grouped event matches it.
+    def _same_fixture(self, matcher, left, right) -> bool:
+        """A shared opening is a candidate only. Any prefix can collide."""
+        if arb_group_key(left) != arb_group_key(right):
+            return False
+        if not matcher.is_same_event(left, right):
+            return False
+        return (
+            matcher.normalize_team(left.home_team) == matcher.normalize_team(right.home_team)
+            and matcher.normalize_team(left.away_team) == matcher.normalize_team(right.away_team)
+        )
 
-        EventMatcher decides the pair: same sport, same feed, and the
-        first three letters of the home name and of the away name.
-        Two candidate events leave the LAY unattached.
+    def _attach_unique_lays(self, events, matches):
+        """Attach a LAY only when one event is the same fixture.
+
+        The three-letter key only finds candidates. It is not identity,
+        for Al teams or for any other shared opening.
         """
         matcher = EventMatcher()
         indexed = defaultdict(list)
         for event in events:
-            books_by_key = defaultdict(set)
             for back in event.matches:
                 if explicit_side(back) == "LAY":
                     continue
-                key = (matcher.same_event_key(back), arb_group_key(back))
-                books_by_key[key].add(back.bookmaker)
-            for key, books in books_by_key.items():
-                indexed[key].append((event, books))
+                sport, feed, home_prefix, away_prefix = matcher.same_event_key(back)
+                key = (sport, feed, arb_group_key(back), home_prefix, away_prefix)
+                indexed[key].append((event, back))
 
         lays = [match for match in matches if explicit_side(match) == "LAY"]
         for lay in lays:
-            key = (matcher.same_event_key(lay), arb_group_key(lay))
+            sport, feed, home_prefix, away_prefix = matcher.same_event_key(lay)
+            key = (sport, feed, arb_group_key(lay), home_prefix, away_prefix)
             hits = []
-            for event, books in indexed.get(key, ()):
-                if any(book != lay.bookmaker for book in books):
-                    hits.append(event)
+            seen = set()
+            for event, back in indexed.get(key, ()):
+                if id(event) in seen or not self._same_fixture(matcher, back, lay):
+                    continue
+                if all(explicit_side(match) == "LAY" or match.bookmaker == lay.bookmaker for match in event.matches):
+                    continue
+                seen.add(id(event))
+                hits.append(event)
             if len(hits) == 1:
                 hits[0].add_match(lay)
 

@@ -157,18 +157,15 @@ def test_same_event_different_outcome_is_not_opportunity():
     assert [item for item in opps if item.outcome == "AWAY"] == []
 
 
-def test_three_character_prefix_pairs_shared_opening_letters():
-    # Restored EventMatcher compares the first three letters of the
-    # first home word and the first away word. "Al Ittihad" and
-    # "Al Ain" both open with "al", so this pair matches.
+def test_leading_al_does_not_pair_unrelated_prematch_fixtures():
+    # "Al Ittihad" and "Al Ain" used to share the prefix "al" and were
+    # paired. The shared normalizer now drops a leading standalone Al,
+    # so these are different fixtures and must not form a card.
     matches = [
         _odds("Betkanyon", "Al Ittihad Kalba", "Al Wasl Dubai", 3.70, 3.20, 2.10),
         _odds("Orbit", "Al Ain", "Al Jazira", 3.50, 3.40, 2.20, side="LAY"),
     ]
-    home = [item for item in _detect(matches) if item.outcome == "HOME"]
-    assert len(home) == 1
-    assert home[0].back_bookmaker == "Betkanyon"
-    assert home[0].lay_bookmaker == "Orbit"
+    assert _detect(matches) == []
 
 
 def test_live_back_does_not_match_prematch_lay():

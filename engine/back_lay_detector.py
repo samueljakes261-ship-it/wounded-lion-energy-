@@ -49,21 +49,42 @@ class BackLayDetector:
     def __init__(self):
         self.matcher = EventMatcher()
 
+    def _same_fixture(self, left: MatchOdds, right: MatchOdds) -> bool:
+        """Prefix is only a candidate. Identity comes from the full matcher."""
+        if arb_group_key(left) != arb_group_key(right):
+            return False
+        if not self.matcher.is_same_event(left, right):
+            return False
+        return (
+            self.matcher.normalize_team(left.home_team)
+            == self.matcher.normalize_team(right.home_team)
+            and self.matcher.normalize_team(left.away_team)
+            == self.matcher.normalize_team(right.away_team)
+        )
+
     def find(self, matches: list[MatchOdds]) -> list[BackLayOpportunity]:
 
         lay_matches = [m for m in matches if m.side == "LAY"]
         back_matches = [m for m in matches if m.side != "LAY"]
+        # Prefix buckets only narrow the search. They never prove a fixture.
         backs_by_key: dict[tuple, list] = defaultdict(list)
         for back in back_matches:
-            backs_by_key[
-                (self.matcher.same_event_key(back), arb_group_key(back))
-            ].append(back)
+            sport, feed, home_prefix, away_prefix = self.matcher.same_event_key(back)
+            family = arb_group_key(back)
+            backs_by_key[(sport, feed, family, home_prefix, away_prefix)].append(back)
 
         opportunities = []
 
         for lay in lay_matches:
-            key = (self.matcher.same_event_key(lay), arb_group_key(lay))
-            for back in backs_by_key.get(key, ()):
+            sport, feed, home_prefix, away_prefix = self.matcher.same_event_key(lay)
+            family = arb_group_key(lay)
+            candidates = backs_by_key.get((sport, feed, family, home_prefix, away_prefix), ())
+            seen = set()
+            for back in candidates:
+                ident = id(back)
+                if ident in seen or not self._same_fixture(back, lay):
+                    continue
+                seen.add(ident)
                 fields = (
                     self.OU_OUTCOME_FIELDS
                     if is_over_under_market(back.market)
