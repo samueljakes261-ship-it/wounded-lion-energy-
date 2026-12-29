@@ -241,12 +241,12 @@ def report_live(worker) -> None:
                     complete = False
                     values.append("  -  ")
                     continue
-                price = picker(book.runners.get(runner.selection_id))
-                if price is None:
+                level = picker(book.runners.get(runner.selection_id))
+                if level is None:
                     complete = False
                     values.append("  -  ")
                 else:
-                    values.append(_price(price))
+                    values.append(_price(level.price))
             if complete:
                 priced += 1
             lines.append(f"{name:<30} {side:<5} {'  '.join(values)}")
