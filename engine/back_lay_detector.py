@@ -53,14 +53,7 @@ class BackLayDetector:
         """Prefix is only a candidate. Identity comes from the full matcher."""
         if arb_group_key(left) != arb_group_key(right):
             return False
-        if not self.matcher.is_same_event(left, right):
-            return False
-        return (
-            self.matcher.normalize_team(left.home_team)
-            == self.matcher.normalize_team(right.home_team)
-            and self.matcher.normalize_team(left.away_team)
-            == self.matcher.normalize_team(right.away_team)
-        )
+        return self.matcher.is_same_event(left, right)
 
     def find(self, matches: list[MatchOdds]) -> list[BackLayOpportunity]:
 

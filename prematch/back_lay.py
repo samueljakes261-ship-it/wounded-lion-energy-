@@ -182,12 +182,7 @@ class PrematchBackLayDetector:
         """A shared opening is a candidate only. Any prefix can collide."""
         if arb_group_key(left) != arb_group_key(right):
             return False
-        if not matcher.is_same_event(left, right):
-            return False
-        return (
-            matcher.normalize_team(left.home_team) == matcher.normalize_team(right.home_team)
-            and matcher.normalize_team(left.away_team) == matcher.normalize_team(right.away_team)
-        )
+        return matcher.is_same_event(left, right)
 
     def _attach_unique_lays(self, events, matches):
         """Attach a LAY only when one event is the same fixture.

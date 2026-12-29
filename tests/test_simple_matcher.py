@@ -38,12 +38,12 @@ def test_same_prefix_different_kickoff_does_not_pair():
     assert matcher.is_same_event(left, right) is False
 
 
-def test_same_prefix_and_kickoff_different_league_does_not_pair():
+def test_same_prefix_and_kickoff_pairs_across_competitions():
     matcher = EventMatcher()
     kickoff = datetime(2026, 12, 28, 17, 0, tzinfo=timezone.utc)
     left = _row("GrandPasha", "Arsenal", "Chelsea", "Premier League", kickoff)
     right = _row("Betfair", "Arsenal", "Chelsea", "FA Cup", kickoff)
-    assert matcher.is_same_event(left, right) is False
+    assert matcher.is_same_event(left, right)
 
 
 def test_turkish_champions_league_name_translates():

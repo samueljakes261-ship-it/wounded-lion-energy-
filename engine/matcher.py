@@ -175,4 +175,15 @@ class EventMatcher:
         return "incompatible"
 
     def is_same_event(self, left: MatchOdds, right: MatchOdds) -> bool:
-        return self.score(left, right) >= 0.7
+        """Same opening and kickoff. Competition is not part of the decision."""
+        if self._sport(left) != self._sport(right) or not self._sport(left):
+            return False
+        if self._feed(left) != self._feed(right):
+            return False
+        forward = (
+            self.name_prefix(left.home_team) == self.name_prefix(right.home_team)
+            and self.name_prefix(left.away_team) == self.name_prefix(right.away_team)
+        )
+        if not forward or not self.kickoffs_compatible(left, right):
+            return False
+        return True

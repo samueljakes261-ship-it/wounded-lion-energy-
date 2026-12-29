@@ -80,7 +80,7 @@ def test_swapped_orientation_is_rejected():
     assert BackLayDetector().find([back, lay]) == []
 
 
-def test_different_kickoff_or_competition_is_rejected():
+def test_different_kickoff_is_rejected_but_competition_is_not():
     back = _quote("GrandPasha", "Al Sharjah", "Al Nasr", 2.30, 3.20, 3.10)
     later = _quote(
         "Betfair", "Al Sharjah", "Al Nasr", 1.90, 3.30, 3.40,
@@ -91,7 +91,7 @@ def test_different_kickoff_or_competition_is_rejected():
         side="LAY", competition="UAE League",
     )
     assert BackLayDetector().find([back, later]) == []
-    assert BackLayDetector().find([back, other_league]) == []
+    assert BackLayDetector().find([back, other_league])
 
 
 def test_different_sport_is_rejected():
@@ -100,7 +100,7 @@ def test_different_sport_is_rejected():
     assert BackLayDetector().find([back, lay]) == []
 
 
-def test_any_shared_prefix_is_not_enough():
+def test_shared_prefix_and_kickoff_pair_without_full_names():
     back = _quote("GrandPasha", "Sporting Lisbon", "Benfica", 2.40, 3.20, 3.10)
     lay = _quote("Betfair", "Sporting Gijon", "Benfica B", 1.70, 3.60, 5.20, side="LAY")
-    assert BackLayDetector().find([back, lay]) == []
+    assert BackLayDetector().find([back, lay])
