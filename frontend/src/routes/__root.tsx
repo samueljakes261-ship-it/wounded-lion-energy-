@@ -129,10 +129,10 @@ function KenyanNavLink() {
     <div className="flex justify-end bg-black px-4 py-1.5">
       <Link
         to="/kenyan"
-        aria-label="Kenyan bookmakers"
-        className="inline-flex h-7 w-7 items-center justify-center text-base leading-none text-blue-400 transition-colors hover:text-blue-200"
+        aria-label="Alternative feed"
+        className="inline-flex h-7 items-center justify-center px-2 text-sm text-blue-400 transition-colors hover:text-blue-200"
       >
-        →
+        Alternative feed
       </Link>
     </div>
   );

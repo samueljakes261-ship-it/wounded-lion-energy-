@@ -874,6 +874,22 @@ def stop_betfair_worker():
         _betfair_worker = None
 
 
+
+def betkanyon_enabled() -> bool:
+    """Paused unless BETKANYON=1. GrandPasha and Betfair stay on."""
+    return os.getenv("BETKANYON", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def orbit_enabled() -> bool:
+    """Paused unless ORBIT=1."""
+    return os.getenv("ORBIT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def kolay90_enabled() -> bool:
+    """Paused unless KOLAY90=1."""
+    return os.getenv("KOLAY90", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def onwin_live_enabled() -> bool:
     """ZenRows OnWin live stays off. The VPS Chrome collector writes live odds."""
     value = os.getenv("ONWIN_LIVE", "").strip().lower()
@@ -888,11 +904,19 @@ def onwin_prematch_browser_enabled() -> bool:
 
 def start_prematch_workers():
     """Start prematch workers independently of live start_workers()."""
-    starters = [
-        ("BetKanyon prematch", _get_betkanyon_prematch_worker),
-        ("Orbit prematch", _get_orbit_prematch_worker),
-        ("Kolay90 prematch", _get_kolay90_prematch_worker),
-    ]
+    starters = []
+    if betkanyon_enabled():
+        starters.append(("BetKanyon prematch", _get_betkanyon_prematch_worker))
+    else:
+        print("[BETKANYON] PREMATCH paused (set BETKANYON=1 to resume)")
+    if orbit_enabled():
+        starters.append(("Orbit prematch", _get_orbit_prematch_worker))
+    else:
+        print("[ORBIT] PREMATCH paused (set ORBIT=1 to resume)")
+    if kolay90_enabled():
+        starters.append(("Kolay90 prematch", _get_kolay90_prematch_worker))
+    else:
+        print("[KOLAY90] PREMATCH paused (set KOLAY90=1 to resume)")
     from parsers.grandpasha.constants import enabled as grandpasha_enabled
 
     if grandpasha_enabled():
@@ -931,11 +955,19 @@ def start_workers():
     schedules an asyncio.Task) -- see run_engine.py.
     """
 
-    starters = [
-        ("BetKanyon", _get_betkanyon_worker),
-        ("Orbit", _get_orbit_worker),
-    ]
-    starters.append(("Kolay90 live", _get_kolay90_live_worker))
+    starters = []
+    if betkanyon_enabled():
+        starters.append(("BetKanyon", _get_betkanyon_worker))
+    else:
+        print("[BETKANYON] LIVE paused (set BETKANYON=1 to resume)")
+    if orbit_enabled():
+        starters.append(("Orbit", _get_orbit_worker))
+    else:
+        print("[ORBIT] LIVE paused (set ORBIT=1 to resume)")
+    if kolay90_enabled():
+        starters.append(("Kolay90 live", _get_kolay90_live_worker))
+    else:
+        print("[KOLAY90] LIVE paused (set KOLAY90=1 to resume)")
     from parsers.grandpasha.constants import enabled as grandpasha_enabled
 
     if grandpasha_enabled():
@@ -1024,17 +1056,30 @@ async def _ensure_workers_alive():
     if _onwin_handle is not None and not _worker_alive(_onwin_handle._process):
         await _restart_worker("onwin", stop_onwin_worker, _get_onwin_handle)
 
-    if _kolay90_live_worker is not None and not _worker_alive(_kolay90_live_worker._thread):
+    if (
+        kolay90_enabled()
+        and _kolay90_live_worker is not None
+        and not _worker_alive(_kolay90_live_worker._thread)
+    ):
         await _restart_worker("kolay90", stop_kolay90_live_worker, _get_kolay90_live_worker)
 
-    if _betkanyon_worker is not None and not _worker_alive(_betkanyon_worker._thread):
+    if (
+        betkanyon_enabled()
+        and _betkanyon_worker is not None
+        and not _worker_alive(_betkanyon_worker._thread)
+    ):
         await _restart_worker("betkanyon", stop_betkanyon_worker, _get_betkanyon_worker)
 
-    if _orbit_worker is not None and not _worker_alive(_orbit_runtime(_orbit_worker)):
+    if (
+        orbit_enabled()
+        and _orbit_worker is not None
+        and not _worker_alive(_orbit_runtime(_orbit_worker))
+    ):
         await _restart_worker("orbit", stop_orbit_worker, _get_orbit_worker)
 
     if (
-        _betkanyon_prematch_worker is not None
+        betkanyon_enabled()
+        and _betkanyon_prematch_worker is not None
         and not _worker_alive(_betkanyon_prematch_worker._thread)
     ):
         await _restart_worker(
@@ -1044,7 +1089,8 @@ async def _ensure_workers_alive():
         )
 
     if (
-        _orbit_prematch_worker is not None
+        orbit_enabled()
+        and _orbit_prematch_worker is not None
         and not _worker_alive(_orbit_runtime(_orbit_prematch_worker))
     ):
         await _restart_worker(
@@ -1064,7 +1110,8 @@ async def _ensure_workers_alive():
         )
 
     if (
-        _kolay90_prematch_worker is not None
+        kolay90_enabled()
+        and _kolay90_prematch_worker is not None
         and not _worker_alive(_kolay90_prematch_worker._thread)
     ):
         await _restart_worker(
@@ -1557,11 +1604,11 @@ async def collect_opportunities(bankroll=1000):
         except Exception as exc:
             print(f"[ONWIN] Unavailable this tick ({type(exc).__name__}: {exc})")
     try:
-        betkanyon_worker = _get_betkanyon_worker()
+        betkanyon_worker = _get_betkanyon_worker() if betkanyon_enabled() else None
     except Exception as exc:
         print(f"[BETKANYON] Unavailable this tick ({type(exc).__name__}: {exc})")
     try:
-        orbit_worker = _get_orbit_worker()
+        orbit_worker = _get_orbit_worker() if orbit_enabled() else None
     except Exception as exc:
         print(f"[ORBIT] Unavailable this tick ({type(exc).__name__}: {exc})")
 

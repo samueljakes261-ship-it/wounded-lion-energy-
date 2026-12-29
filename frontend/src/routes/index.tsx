@@ -299,8 +299,22 @@ function CollectorStatusPanel({
 
   const order =
     mode === "prematch"
-      ? ["orbit_prematch", "betkanyon_prematch", "onwin_prematch", "kolay90_prematch"]
-      : ["orbit", "betkanyon", "onwin", "kolay90"]
+      ? [
+          "grandpasha_prematch",
+          "betfair_exchange_prematch",
+          "betkanyon_prematch",
+          "orbit_prematch",
+          "onwin_prematch",
+          "kolay90_prematch",
+        ]
+      : [
+          "grandpasha",
+          "betfair_exchange",
+          "betkanyon",
+          "orbit",
+          "onwin",
+          "kolay90",
+        ]
   const matched =
     mode === "prematch"
       ? (status as CollectorStatusResponse & { prematchMatchedEvents?: number })
@@ -331,7 +345,7 @@ function CollectorStatusPanel({
             return (
             <div key={collector.name} className="flex items-center gap-1.5">
               <CircleDot className="w-3 h-3 text-slate-500" />
-              <span className="text-sm text-slate-300">{collector.name}</span>
+              <span className="text-sm text-slate-300">{collector.name.slice(0, 3)}</span>
               <Badge
                 className={
                   COLLECTOR_STATUS_STYLES[shown as CollectorHealth["collectorStatus"]]

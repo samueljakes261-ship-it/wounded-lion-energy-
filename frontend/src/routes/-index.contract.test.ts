@@ -161,7 +161,7 @@ describe("BACK vs LAY UI contract (frontend/src/routes/index.tsx)", () => {
   })
 
   it("keeps the Turkish collector chips and leaves Betfair off the dashboard", () => {
-    expect(SOURCE).toMatch(/\["orbit", "betkanyon", "onwin", "kolay90"\]/)
+    expect(SOURCE).toMatch(/"grandpasha",\s*"betfair_exchange"/)
     expect(SOURCE).not.toMatch(/function BetfairCard/)
     expect(SOURCE).not.toMatch(/data-testid="betfair-opportunities"/)
     expect(SOURCE).not.toMatch(/betfairValueOpportunities/)

@@ -281,9 +281,9 @@ function KenyanDashboard() {
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-blue-300">Kenyan Bookmakers</h1>
+            <h1 className="text-2xl font-bold text-blue-300">Alternative feed</h1>
             <p className="text-blue-300/70 text-sm">
-              SportPesa &middot; Betika &middot; 1xBet &middot; 22Bet -- BACK vs BACK only
+              BACK vs BACK only
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -319,7 +319,7 @@ function KenyanDashboard() {
             <CardContent className="py-12 text-center">
               <TrendingUp className="w-8 h-8 mx-auto mb-3 text-slate-500" />
               <div className="text-slate-300">
-                No {mode === "live" ? "live" : "prematch"} Kenyan arbitrage opportunities right now.
+                No {mode === "live" ? "live" : "prematch"} alternative feed opportunities right now.
               </div>
             </CardContent>
           </Card>
