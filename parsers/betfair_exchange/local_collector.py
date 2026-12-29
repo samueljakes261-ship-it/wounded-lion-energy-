@@ -237,6 +237,9 @@ def _price(value) -> str:
 def report_live(worker) -> None:
     """Print every discovered in-play match, with BACK and LAY when priced."""
     rows = worker._book.catalogue() if worker is not None else []
+    if rows and all(stored.book is None for stored in rows):
+        _log(f"LIVE board: {len(rows)} discovered, prices not back from Chrome yet")
+        return
     if not rows:
         if worker is not None and getattr(worker, "cycling", False):
             _log("LIVE board: refreshing in-play prices, previous book kept")

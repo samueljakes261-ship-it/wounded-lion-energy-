@@ -145,6 +145,9 @@ class ExchangeTransport:
             return []
         key = self.resolve_key()
         batches = list(_chunks(ordered, BATCH_SIZE))
+        # Chrome has one page. Parallel calls only queue behind it and time out.
+        if self._getter is not None:
+            return [self._one_batch(key, ids) for ids in batches]
         workers = min(BATCH_CONCURRENCY, len(batches))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(lambda ids: self._one_batch(key, ids), batches))

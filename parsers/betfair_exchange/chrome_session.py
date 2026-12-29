@@ -19,13 +19,20 @@ from parsers.betfair_exchange.urls import facet_url, search_body
 
 _FETCH = """
 async ({url, method, body, headers}) => {
-  const response = await fetch(url, {
-    method,
-    credentials: "include",
-    headers: headers || {},
-    body: body == null ? undefined : JSON.stringify(body)
-  });
-  return {status: response.status, text: await response.text()};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, {
+      method,
+      credentials: "include",
+      headers: headers || {},
+      body: body == null ? undefined : JSON.stringify(body),
+      signal: controller.signal
+    });
+    return {status: response.status, text: await response.text()};
+  } finally {
+    clearTimeout(timer);
+  }
 }
 """
 
@@ -557,10 +564,10 @@ class ChromeBridge:
         self._jobs.put(None)
         self._thread.join(timeout=5)
 
-    def call(self, func):
+    def call(self, func, timeout: float = 25):
         done = {"event": threading.Event()}
         self._jobs.put((func, done))
-        if not done["event"].wait(120):
+        if not done["event"].wait(timeout):
             raise FetchError("Kolay90 Chrome did not answer")
         if "error" in done:
             raise done["error"]
