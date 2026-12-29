@@ -213,7 +213,10 @@ def report_live(worker) -> None:
     """Print every discovered in-play match, with BACK and LAY when priced."""
     rows = worker._book.catalogue() if worker is not None else []
     if not rows:
-        _log("LIVE board: no in-play matches discovered yet")
+        if worker is not None and getattr(worker, "cycling", False):
+            _log("LIVE board: refreshing in-play prices, previous book kept")
+        else:
+            _log("LIVE board: no in-play matches discovered yet")
         return
     priced = 0
     lines = [f"LIVE board: {len(rows)} discovered match(es)"]

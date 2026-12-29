@@ -93,12 +93,24 @@ def parse_prices(payload) -> PricePayload:
     )
 
 
-def best_back(runner: RunnerBook) -> Level | None:
-    return runner.back[0] if runner.back else None
+def _valid(levels: list[Level]) -> list[Level]:
+    return [level for level in levels if level.price > 1 and level.size > 0]
 
 
-def best_lay(runner: RunnerBook) -> Level | None:
-    return runner.lay[0] if runner.lay else None
+def best_back(runner: RunnerBook | None) -> Level | None:
+    """Highest valid BACK. List order is not trusted."""
+    if runner is None:
+        return None
+    valid = _valid(runner.back)
+    return max(valid, key=lambda level: level.price) if valid else None
+
+
+def best_lay(runner: RunnerBook | None) -> Level | None:
+    """Lowest valid LAY. List order is not trusted."""
+    if runner is None:
+        return None
+    valid = _valid(runner.lay)
+    return min(valid, key=lambda level: level.price) if valid else None
 
 
 def _runner_books(rows) -> dict[int, RunnerBook]:

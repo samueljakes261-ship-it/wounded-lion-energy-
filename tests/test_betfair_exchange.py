@@ -322,3 +322,45 @@ def test_exchange_registration_does_not_start_the_valuebets_poller():
     assert "betfair" not in inspect.getsource(collector.start_workers).lower()
     assert "betfair" not in inspect.getsource(collector.start_prematch_workers).lower()
     assert "start_betfair_worker()" not in inspect.getsource(__import__("run_engine"))
+
+
+def test_best_prices_ignore_list_order_and_invalid_levels():
+    from parsers.betfair_exchange.prices import Level, RunnerBook, best_back, best_lay
+
+    runner = RunnerBook(
+        selection_id=1,
+        status="ACTIVE",
+        handicap=0,
+        back=[Level(1.4, 10, 1), Level(1.9, 5, 2), Level(1.0, 100, 3)],
+        lay=[Level(2.4, 8, 1), Level(2.1, 4, 2), Level(0, 9, 3)],
+    )
+    assert best_back(runner).price == 1.9
+    assert best_lay(runner).price == 2.1
+    assert best_back(RunnerBook(1, "ACTIVE", 0)) is None
+    assert best_lay(RunnerBook(1, "ACTIVE", 0, lay=[Level(1.5, 0, 1)])) is None
+
+
+def test_omitted_market_is_not_published_from_an_old_ladder():
+    book = ExchangeBook()
+    markets = _catalogue()[:2]
+    book.replace_catalogue(markets)
+    payload = _prices()
+    both = [market for market in payload.markets if market.market_id in {item.market_id for item in markets}]
+    book.apply_prices(both, "RON", datetime.now(timezone.utc), set())
+    assert len({match.event_id for match in book.publishable(want_inplay=False)}) == 2
+    book.unpublish([markets[1].market_id])
+    published = {match.event_id for match in book.publishable(want_inplay=False)}
+    assert str(markets[0].event_id) in published
+    assert str(markets[1].event_id) not in published
+
+
+def test_failed_retry_removes_the_market_from_publication():
+    book = ExchangeBook()
+    markets = _catalogue()[:1]
+    book.replace_catalogue(markets)
+    payload = _prices()
+    first = next(market for market in payload.markets if market.market_id == markets[0].market_id)
+    book.apply_prices([first], "RON", datetime.now(timezone.utc), set())
+    assert book.publishable(want_inplay=False)
+    book.mark_failed([markets[0].market_id])
+    assert book.publishable(want_inplay=False) == []

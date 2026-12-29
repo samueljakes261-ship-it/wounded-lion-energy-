@@ -113,6 +113,7 @@ class ExchangeWorker:
             LIVE_DISCOVERY_SECONDS if self.in_play else self._interval
         ) if discovery_interval is None else discovery_interval
         self._discovered_at = 0.0
+        self.cycling = False
         self._status = {
             "status": "stopped",
             "error": None,
@@ -171,6 +172,7 @@ class ExchangeWorker:
 
     def _cycle(self) -> None:
         now = time.time()
+        self.cycling = True
         with self._status_lock:
             self._status["last_attempt_at"] = now
         try:
@@ -211,9 +213,14 @@ class ExchangeWorker:
                 f"discovery events={self._status['event_count']} markets={len(markets)}",
             )
 
+    def _one_batch(self, market_ids: list[str]):
+        batches = self._transport.prices(market_ids)
+        return batches[0] if batches else None
+
     def _price(self) -> None:
         ids = self._book.market_ids()
         if not ids:
+            self.cycling = False
             self._succeed()
             return
         batches = self._transport.prices(ids)
@@ -222,8 +229,11 @@ class ExchangeWorker:
         currency = None
         for batch in batches:
             if batch.error or not isinstance(batch.body, dict):
+                log(self.lane, f"batch failed ids={len(batch.market_ids)} reason={batch.error}; retrying once")
+                batch = self._one_batch(batch.market_ids) or batch
+            if batch.error or not isinstance(batch.body, dict):
                 failed.update(batch.market_ids)
-                log(self.lane, f"batch failed ids={len(batch.market_ids)} reason={batch.error}")
+                log(self.lane, f"batch retry failed ids={len(batch.market_ids)}")
                 continue
             try:
                 payload = parse_prices(batch.body)
@@ -231,10 +241,17 @@ class ExchangeWorker:
                 failed.update(batch.market_ids)
                 log(self.lane, f"batch parse failed ({exc})")
                 continue
+            returned = {market.market_id for market in payload.markets}
+            omitted = [market_id for market_id in batch.market_ids if market_id not in returned]
+            if omitted:
+                self._book.unpublish(omitted)
+                log(self.lane, f"omitted from successful batch ids={len(omitted)}")
             currency = payload.currency or currency
             parsed.extend(payload.markets)
         collected = datetime.now(timezone.utc)
         self._book.apply_prices(parsed, currency, collected, failed)
+        self._book.mark_failed(list(failed))
+        self.cycling = False
         self._succeed(failed=len(failed))
 
     def _succeed(self, failed: int = 0) -> None:
@@ -277,6 +294,7 @@ class ExchangeWorker:
         )
 
     def _fail(self, message: str, restricted: bool = False) -> None:
+        self.cycling = False
         with self._status_lock:
             self._status["status"] = "degraded"
             self._status["error"] = message

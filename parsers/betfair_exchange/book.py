@@ -78,11 +78,22 @@ class ExchangeBook:
                 stored.price_error = None
 
     def mark_failed(self, market_ids: list[str]) -> None:
+        """A failed retrieval is not a fresh price. Drop it from publication."""
         with self._lock:
             for market_id in market_ids:
                 stored = self._markets.get(market_id)
                 if stored is not None:
+                    stored.book = None
                     stored.price_error = "request failed"
+
+    def unpublish(self, market_ids: list[str]) -> None:
+        """A successful response omitted these ids. They are not current."""
+        with self._lock:
+            for market_id in market_ids:
+                stored = self._markets.get(market_id)
+                if stored is not None:
+                    stored.book = None
+                    stored.price_error = "omitted"
 
     def catalogue(self) -> list[StoredMarket]:
         with self._lock:
