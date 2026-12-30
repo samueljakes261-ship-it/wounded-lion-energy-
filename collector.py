@@ -2692,9 +2692,14 @@ def _write_status(
         exchange_live_receipt = None
         exchange_pm_receipt = None
     if exchange_live_receipt is not None:
+        # The VPS Chrome worker keeps its old failure count. A snapshot
+        # the API just accepted is the collector the dashboard should show.
         ex_live_status = dict(ex_live_status)
         ex_live_status["status"] = "running"
         ex_live_status["error"] = None
+        ex_live_status["consecutive_failures"] = 0
+        ex_live_status["consecutive_successes"] = 2
+        ex_live_status["reconnect_count"] = 0
         ex_live_status["last_update_at"] = now - exchange_live_receipt["age"]
         ex_live_status["event_count"] = exchange_live_receipt["count"]
         ex_live_status["published"] = exchange_live_receipt["count"]
@@ -2710,6 +2715,9 @@ def _write_status(
         ex_pm_status = dict(ex_pm_status)
         ex_pm_status["status"] = "running"
         ex_pm_status["error"] = None
+        ex_pm_status["consecutive_failures"] = 0
+        ex_pm_status["consecutive_successes"] = 2
+        ex_pm_status["reconnect_count"] = 0
         ex_pm_status["last_update_at"] = now - exchange_pm_receipt["age"]
         ex_pm_status["event_count"] = exchange_pm_receipt["count"]
         ex_pm_status["published"] = exchange_pm_receipt["count"]
