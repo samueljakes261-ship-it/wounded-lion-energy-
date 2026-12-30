@@ -197,7 +197,14 @@ class ExchangeWorker:
             log(self.lane, f"discovery raw={raw} inplay_flagged={len(flagged)} kept={len(markets)}")
         else:
             markets = [market for market in markets if not market.inplay]
-        self._book.replace_catalogue(markets)
+        kept_previous = self.in_play and not markets and bool(self._book.market_ids())
+        if kept_previous:
+            log(self.lane, "empty in-play search ignored; previous book kept")
+            markets = [
+                stored.info for stored in self._book._markets.values()
+            ]
+        else:
+            self._book.replace_catalogue(markets)
         with self._status_lock:
             self._status["last_discovery_at"] = time.time()
             self._status["markets_discovered"] = len(markets)

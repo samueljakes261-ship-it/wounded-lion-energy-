@@ -411,6 +411,7 @@ class ChromeSession:
         if capture_for_prematch:
             self._prematch_pages.append(page)
         else:
+            self._live_page = page
             self._page = page
 
     def open_prematch_tabs(self) -> int:
@@ -531,9 +532,12 @@ class ChromeSession:
             extra["X-Application"] = key
             print("[BETFAIR LOCAL] Live search from in-play tab", flush=True)
         headers = request_headers(extra, method=method)
+        page = self._page
+        if method == "POST" and "facet/v1/search" in url:
+            page = getattr(self, "_live_page", None) or self._page
         self._ignore_capture = True
         try:
-            result = self._page.evaluate(
+            result = page.evaluate(
                 _FETCH,
                 {"url": url, "method": method, "body": send_body, "headers": headers},
             )
