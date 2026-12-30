@@ -80,7 +80,7 @@ def test_swapped_orientation_is_rejected():
     assert BackLayDetector().find([back, lay]) == []
 
 
-def test_kickoff_is_required_and_league_is_not():
+def test_kickoff_and_league_are_not_required():
     back = _quote("GrandPasha", "Al Sharjah", "Al Nasr", 2.30, 3.20, 3.10)
     later = _quote(
         "Betfair", "Al Sharjah", "Al Nasr", 1.90, 3.30, 3.40,
@@ -90,7 +90,7 @@ def test_kickoff_is_required_and_league_is_not():
         "Betfair", "Al Sharjah", "Al Nasr", 1.90, 3.30, 3.40,
         side="LAY", competition="UAE League",
     )
-    assert BackLayDetector().find([back, later]) == []
+    assert BackLayDetector().find([back, later])
     assert BackLayDetector().find([back, other_league])
 
 

@@ -1,9 +1,8 @@
-"""Pair fixtures by opening and kickoff.
+"""Pair fixtures by the first three letters of each side.
 
-Candidates share the first three letters of the normalized home and away
-names. A candidate is a match when those openings agree in the same
-orientation and the UTC kickoffs are within five minutes. League is not
-part of the decision. The team normalizer is used as it is.
+A match is the same sport and feed, with the normalized home and away
+names sharing their first three letters in the same orientation. Kickoff
+and league are not required. The team normalizer is used as it is.
 """
 
 from __future__ import annotations
@@ -175,17 +174,12 @@ class EventMatcher:
         return "incompatible"
 
     def is_same_event(self, left: MatchOdds, right: MatchOdds) -> bool:
-        """Same three-letter openings and a UTC kickoff within five minutes.
-
-        Prefixes find the candidate. Kickoff confirms it. Full names and
-        league are not required.
-        """
+        """Same three-letter openings. Kickoff is not required."""
         if self._sport(left) != self._sport(right) or not self._sport(left):
             return False
         if self._feed(left) != self._feed(right):
             return False
-        forward = (
+        return (
             self.name_prefix(left.home_team) == self.name_prefix(right.home_team)
             and self.name_prefix(left.away_team) == self.name_prefix(right.away_team)
         )
-        return forward and self.kickoffs_compatible(left, right)
