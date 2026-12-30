@@ -234,17 +234,29 @@ def _price(value) -> str:
     return f"{number:5.2f}"
 
 
+_live_response = 0
+
+
+def _response_mark() -> str:
+    global _live_response
+    _live_response += 1
+    return f"========== RESPONSE {_live_response} =========="
+
+
 def report_live(worker) -> None:
     """Print every discovered in-play match, with BACK and LAY when priced."""
     rows = worker._book.catalogue() if worker is not None else []
+    mark = _response_mark()
     if rows and all(stored.book is None for stored in rows):
         _log(f"LIVE board: {len(rows)} discovered, prices not back from Chrome yet")
+        print(mark, flush=True)
         return
     if not rows:
         if worker is not None and getattr(worker, "cycling", False):
             _log("LIVE board: refreshing in-play prices, previous book kept")
         else:
             _log("LIVE board: no in-play matches discovered yet")
+        print(mark, flush=True)
         return
     priced = 0
     lines = [f"LIVE board: {len(rows)} discovered match(es)"]
@@ -283,6 +295,7 @@ def report_live(worker) -> None:
             lines.append(f"{name:<30} {side:<5} {'  '.join(values)}")
         lines.append("-" * 62)
     lines[0] = f"LIVE board: {len(rows)} discovered, {priced} priced side(s)"
+    lines.append(mark)
     print("\n".join(lines), flush=True)
 
 
