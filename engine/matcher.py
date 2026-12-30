@@ -175,15 +175,18 @@ class EventMatcher:
         return "incompatible"
 
     def is_same_event(self, left: MatchOdds, right: MatchOdds) -> bool:
-        """Same opening and kickoff. Competition is not part of the decision."""
+        """Full normalized identity, orientation, sport, kickoff and league.
+
+        The three-letter prefix is only a candidate index. It is not proof.
+        """
         if self._sport(left) != self._sport(right) or not self._sport(left):
             return False
         if self._feed(left) != self._feed(right):
             return False
-        forward = (
-            self.name_prefix(left.home_team) == self.name_prefix(right.home_team)
-            and self.name_prefix(left.away_team) == self.name_prefix(right.away_team)
-        )
-        if not forward or not self.kickoffs_compatible(left, right):
+        if not self.kickoffs_compatible(left, right):
             return False
-        return True
+        if self.normalize_team(left.home_team) != self.normalize_team(right.home_team):
+            return False
+        if self.normalize_team(left.away_team) != self.normalize_team(right.away_team):
+            return False
+        return self.leagues_compatible(left, right)

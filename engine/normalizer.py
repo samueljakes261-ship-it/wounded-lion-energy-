@@ -61,8 +61,8 @@ class TeamNameNormalizer:
         value = self._remove_suffixes(value)
         self._debug("CLUB PREFIXES/SUFFIXES", value, debug)
 
-        value = self._remove_leading_al(value)
-        self._debug("LEADING AL", value, debug)
+        value = self._remove_leading_article(value)
+        self._debug("LEADING ARTICLE", value, debug)
 
         value = self._normalize_words(value)
         self._debug("WORDS", value, debug)
@@ -111,28 +111,42 @@ class TeamNameNormalizer:
 
         return re.sub(r"\s+", " ", text).strip()
 
+    # Club abbreviations are optional identity markers. They are removed
+    # only as a whole leading or trailing word, never from inside a name.
+    # Meaningful club words (real, united, sporting, borussia) are absent.
+    _CLUB_MARKERS = CLUB_SUFFIXES | {
+        "as", "ud", "ca", "vfl", "spvgg", "sk", "ogc", "ssc", "ss",
+    }
+
+    # Leading linguistic articles and naming variants. One pass only, and
+    # only when a real club name remains. Internal occurrences stay.
+    _ARTICLES = {
+        "al", "el", "ar", "ad", "as", "es", "en", "an",
+        "de", "la", "le", "los", "las",
+        "san", "santa", "sao", "saint", "st", "ste",
+    }
+
     def _remove_suffixes(self, text: str) -> str:
 
         words = text.split()
 
-        # Remove bookmaker club-designation words
-        # appearing at the beginning.
-        while words and words[0] in CLUB_SUFFIXES:
+        while len(words) > 1 and words[0] in self._CLUB_MARKERS:
             words.pop(0)
 
-        # Remove bookmaker club-designation words
-        # appearing at the end.
-        while words and words[-1] in CLUB_SUFFIXES:
+        while len(words) > 1 and words[-1] in self._CLUB_MARKERS:
             words.pop()
 
         return " ".join(words)
 
-    def _remove_leading_al(self, text: str) -> str:
-        """Drop a leading standalone Arabic article, not an internal 'al'."""
+    def _remove_leading_article(self, text: str) -> str:
+        """Drop one leading article. Do not keep stripping the remainder."""
         words = text.split()
-        if len(words) >= 2 and words[0] == "al":
-            return " ".join(words[1:])
-        return text
+        if len(words) < 2 or words[0] not in self._ARTICLES:
+            return text
+        remainder = words[1:]
+        if not any(len(word) >= 2 for word in remainder):
+            return text
+        return " ".join(remainder)
 
     def _normalize_words(self, text: str) -> str:
 
