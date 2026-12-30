@@ -298,8 +298,8 @@ def remote_is_fresh(now: datetime | None = None) -> bool:
 
 
 def prefer_remote_onwin(worker_matches, now: datetime | None = None) -> list:
-    """Use a fresh PC prematch snapshot when one exists."""
+    """Use a fresh PC prematch snapshot. A stale worker book is not a fallback."""
     remote = load_fresh_matches(now)
     if remote is not None:
         return remote
-    return list(worker_matches or [])
+    return []

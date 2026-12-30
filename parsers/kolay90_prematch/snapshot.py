@@ -311,11 +311,11 @@ def load_fresh_matches(now: datetime | None = None) -> list[MatchOdds] | None:
 
 
 def prefer_remote_kolay90(worker_matches, now: datetime | None = None) -> list:
-    """Use a fresh PC snapshot when one exists. Otherwise keep worker rows."""
+    """Use a fresh PC snapshot. A stale worker book is not a fallback."""
     remote = load_fresh_matches(now)
     if remote is not None:
         return remote
-    return list(worker_matches or [])
+    return []
 
 
 def remote_is_fresh(now: datetime | None = None) -> bool:

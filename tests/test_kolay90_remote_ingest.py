@@ -150,7 +150,7 @@ def test_fresh_snapshot_replaces_only_kolay90_worker_rows(snapshot_file):
     chosen = prefer_remote_kolay90([worker_row], NOW)
     assert [match.home_team for match in chosen] == ["Home"]
     assert load_fresh_matches(NOW + timedelta(seconds=901)) is None
-    assert prefer_remote_kolay90([worker_row], NOW + timedelta(seconds=901)) == [worker_row]
+    assert prefer_remote_kolay90([worker_row], NOW + timedelta(seconds=901)) == []
 
 
 def test_prematch_tick_reads_the_remote_snapshot_without_a_local_worker(
