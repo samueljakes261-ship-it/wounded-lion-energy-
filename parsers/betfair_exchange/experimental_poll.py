@@ -36,6 +36,20 @@ class _Board:
         self.cycling = False
 
 
+def _shape(payload) -> str:
+    if not isinstance(payload, dict):
+        return type(payload).__name__
+    attachments = payload.get("attachments")
+    if not isinstance(attachments, dict):
+        return "no attachments"
+    markets = attachments.get("markets")
+    events = attachments.get("events")
+    return (
+        f"markets={len(markets) if isinstance(markets, dict) else 0} "
+        f"events={len(events) if isinstance(events, dict) else 0}"
+    )
+
+
 def _discover(bridge: ChromeBridge, key: str) -> list:
     url = facet_url(key)
     body = search_body(in_play_only=True)
@@ -45,7 +59,7 @@ def _discover(bridge: ChromeBridge, key: str) -> list:
     kept = flagged or markets
     _log(
         f"EXPERIMENT discovery raw={len(markets)} "
-        f"inplay_flagged={len(flagged)} kept={len(kept)}"
+        f"inplay_flagged={len(flagged)} kept={len(kept)} {_shape(payload)}"
     )
     return kept
 
@@ -97,10 +111,15 @@ def main() -> int:
         _log(f"Kolay90 Chrome did not attach ({exc})")
         return 1
     try:
-        live_ready = bridge.call(lambda session: session.open_live_page())
-        _log(f"EXPERIMENT in-play page ready: {bool(live_ready)}")
+        bridge.call(
+            lambda session: session._open_catalog_tab(
+                "https://www.betfair.ro/exchange/plus/en/football-betting-1/inplay",
+                capture_for_prematch=False,
+            )
+        )
+        _log("EXPERIMENT in-play tab opened")
     except Exception as exc:
-        _log(f"EXPERIMENT in-play page did not open ({exc})")
+        _log(f"EXPERIMENT in-play tab did not open ({exc})")
     try:
         key = bridge.call(lambda session: session.app_key())
     except Exception as exc:
