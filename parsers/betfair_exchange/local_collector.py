@@ -387,6 +387,36 @@ def main() -> int:
     except Exception as exc:
         _log(f"Kolay90 Chrome did not attach ({exc})")
         return 1
+    legacy = os.getenv("BETFAIR_EXCHANGE_LEGACY", "").strip() == "1"
+    if not legacy:
+        from parsers.betfair_exchange.lanes import CollectorLanes
+
+        lanes = CollectorLanes(bridge)
+        lanes.start()
+        _log("Using reconstructed live poll and competition-batch prematch")
+        live_on = lane_enabled("LIVE")
+        prematch_on = lane_enabled("PREMATCH")
+        live_every = _interval("BETFAIR_EXCHANGE_LOCAL_LIVE_SECONDS", "5")
+        prematch_every = _interval("BETFAIR_EXCHANGE_LOCAL_PREMATCH_SECONDS", "180")
+        next_prematch = 0.0
+        try:
+            while True:
+                started = time.monotonic()
+                if live_on:
+                    report_live(lanes.live_view)
+                    transmit(lanes.live_matches(), live_ingest_url(), lanes.live_status())
+                if prematch_on and time.time() >= next_prematch:
+                    transmit(
+                        lanes.prematch_matches(),
+                        prematch_ingest_url(),
+                        lanes.prematch_status(),
+                    )
+                    next_prematch = time.time() + prematch_every
+                _sleep_remaining(started, live_every if live_on else prematch_every)
+        finally:
+            lanes.stop()
+            bridge.stop()
+        return 0
     try:
         live_ready = bridge.call(lambda session: session.open_live_page())
         _log(f"Live page search captured: {bool(live_ready)}")
@@ -400,8 +430,6 @@ def main() -> int:
     transport = bridge.transport()
     live = ExchangeWorker("LIVE", transport=transport)
     prematch = ExchangeWorker("PREMATCH", transport=transport)
-    # Lanes are independent. No live games must not stop prematch.
-    # Set BETFAIR_EXCHANGE_LIVE=0 to run prematch alone.
     if lane_enabled("LIVE"):
         live.start()
     else:

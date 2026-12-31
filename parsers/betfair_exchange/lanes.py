@@ -1,0 +1,281 @@
+"""Live and prematch collection used by the local collector.
+
+Live uses the reconstructed bymarket poll. Prematch discovers market ids
+from competition pages in batches of five, then polls those ids every
+180 seconds in groups of 12. The old ExchangeWorker remains available.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from parsers.betfair_exchange.book import ExchangeBook
+from parsers.betfair_exchange.catalogue import CatalogueError, parse_catalogue
+from parsers.betfair_exchange.chrome_session import ChromeBridge
+from parsers.betfair_exchange.constants import INPLAY_PAGE_URL
+from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError
+from parsers.betfair_exchange.local_collector import _log
+from parsers.betfair_exchange.market_library import LIBRARY_PATH, load_markets, save_markets
+from parsers.betfair_exchange.prices import PriceError, parse_prices
+from parsers.betfair_exchange.urls import facet_url, search_body
+
+LIVE_POLL_SECONDS = 1.5
+LIVE_DISCOVERY_SECONDS = 15.0
+PREMATCH_POLL_SECONDS = 180.0
+PREMATCH_DISCOVERY_SECONDS = 20 * 60
+PREMATCH_BATCH = 5
+PREMATCH_POLL_CHUNK = 12
+LINKS_FILE = Path(__file__).with_name("competition_links.txt")
+FOOTBALL_PAGE = "https://www.betfair.ro/exchange/plus/en/football-betting-1"
+
+
+class LaneBook:
+    def __init__(self, book: ExchangeBook):
+        self._book = book
+        self.cycling = False
+
+
+def load_competition_links() -> list[str]:
+    if not LINKS_FILE.exists():
+        return []
+    links = []
+    seen = set()
+    for line in LINKS_FILE.read_text(encoding="utf-8").splitlines():
+        url = line.strip()
+        if not url or url.startswith("#") or url in seen:
+            continue
+        seen.add(url)
+        links.append(url)
+    return links
+
+
+def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: int) -> None:
+    if not ids:
+        return
+    parsed = []
+    failed: set[str] = set()
+    currency = None
+    key = http.resolve_key()
+    for offset in range(0, len(ids), chunk):
+        batch = http._one_batch(key, ids[offset : offset + chunk])
+        if batch is None or batch.error or not isinstance(batch.body, dict):
+            failed.update(batch.market_ids if batch else ids[offset : offset + chunk])
+            continue
+        try:
+            payload = parse_prices(batch.body)
+        except PriceError:
+            failed.update(batch.market_ids)
+            continue
+        returned = {market.market_id for market in payload.markets}
+        omitted = [market_id for market_id in batch.market_ids if market_id not in returned]
+        if omitted:
+            book.unpublish(omitted)
+        currency = payload.currency or currency
+        parsed.extend(payload.markets)
+    book.apply_prices(parsed, currency, datetime.now(timezone.utc), failed)
+    if failed:
+        book.mark_failed(list(failed))
+
+
+def _discover_live(bridge: ChromeBridge, key: str) -> list:
+    url = facet_url(key)
+    body = search_body(in_play_only=True)
+    payload = bridge.call(lambda session: session.fetch_json("POST", url, body))
+    markets = parse_catalogue(payload)
+    flagged = [market for market in markets if market.inplay]
+    return flagged or markets
+
+
+def _capture_page(session, url: str) -> list:
+    page = session._opener()
+    markets = []
+    try:
+        with page.expect_response(
+            lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
+            timeout=20000,
+        ) as caught:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        text = caught.value.text() if hasattr(caught.value, "text") else ""
+        payload = json.loads(text) if text else None
+        if isinstance(payload, dict):
+            markets = [market for market in parse_catalogue(payload) if not market.inplay]
+    except Exception as exc:
+        _log(f"PREMATCH {url} did not yield a catalogue ({exc})")
+    try:
+        page.close()
+    except Exception:
+        pass
+    return markets
+
+
+def _competition_links_from_page(session) -> list[str]:
+    page = session._opener()
+    try:
+        page.goto(FOOTBALL_PAGE, wait_until="domcontentloaded", timeout=45000)
+        hrefs = page.evaluate(
+            """() => Array.from(document.querySelectorAll('a[href]'))
+                .map((node) => node.href)
+                .filter((href) => href.includes('/football/') || href.includes('competition'))"""
+        )
+    except Exception as exc:
+        _log(f"PREMATCH competition page was not readable ({exc})")
+        try:
+            page.close()
+        except Exception:
+            pass
+        return []
+    try:
+        page.close()
+    except Exception:
+        pass
+    links = []
+    seen = set()
+    for href in hrefs or []:
+        if not isinstance(href, str) or "betfair" not in href or href in seen:
+            continue
+        if "/inplay" in href or href.rstrip("/").endswith("football-betting-1"):
+            continue
+        seen.add(href)
+        links.append(href)
+    return links
+
+
+def discover_prematch(bridge: ChromeBridge) -> list:
+    links = load_competition_links()
+    if not links:
+        _log("PREMATCH competition file is empty; reading links from the football page")
+        links = bridge.call(_competition_links_from_page)
+    if not links:
+        _log("PREMATCH no competition links")
+        return []
+    found = {}
+    for offset in range(0, len(links), PREMATCH_BATCH):
+        batch = links[offset : offset + PREMATCH_BATCH]
+        _log(f"PREMATCH opening batch {offset // PREMATCH_BATCH + 1} tabs={len(batch)}")
+        for url in batch:
+            for market in bridge.call(lambda session, link=url: _capture_page(session, link)):
+                found[market.market_id] = market
+        _log(f"PREMATCH batch closed, library={len(found)}")
+    markets = list(found.values())
+    save_markets(markets)
+    _log(f"PREMATCH library written markets={len(markets)} path={LIBRARY_PATH}")
+    return markets
+
+
+class CollectorLanes:
+    """New live and prematch lanes. The old worker is not started."""
+
+    def __init__(self, bridge: ChromeBridge):
+        self.bridge = bridge
+        self.live_book = ExchangeBook()
+        self.prematch_book = ExchangeBook()
+        self.live_view = LaneBook(self.live_book)
+        self.prematch_view = LaneBook(self.prematch_book)
+        self.http = ExchangeTransport(route="reconstructed-http")
+        self._stop = threading.Event()
+        self._live_discovery = 0.0
+        self._prematch_discovery = 0.0
+        self._prematch_poll = 0.0
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        try:
+            self.bridge.call(
+                lambda session: session._open_catalog_tab(INPLAY_PAGE_URL, capture_for_prematch=False)
+            )
+            _log("LIVE in-play tab opened")
+        except Exception as exc:
+            _log(f"LIVE in-play tab did not open ({exc})")
+        try:
+            key = self.bridge.call(lambda session: session.app_key())
+            self.http._key = key
+            self.http._key_source = "chrome"
+        except Exception as exc:
+            _log(f"application key was not available ({exc})")
+        stored = load_markets()
+        if stored:
+            self.prematch_book.replace_catalogue(stored)
+            _log(f"PREMATCH loaded library markets={len(stored)}")
+        self._thread = threading.Thread(target=self._loop, name="betfair-lanes", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def live_matches(self):
+        from parsers.betfair_exchange.constants import LIVE_QUOTE_MAX_AGE_SECONDS
+
+        return self.live_book.publishable(want_inplay=True, max_age_seconds=LIVE_QUOTE_MAX_AGE_SECONDS)
+
+    def prematch_matches(self):
+        from parsers.betfair_exchange.constants import PREMATCH_QUOTE_MAX_AGE_SECONDS
+
+        return self.prematch_book.publishable(
+            want_inplay=False, max_age_seconds=PREMATCH_QUOTE_MAX_AGE_SECONDS
+        )
+
+    def live_status(self) -> dict:
+        return {"route": "reconstructed-http", "delayed": True, "virtual": True}
+
+    def prematch_status(self) -> dict:
+        return {"route": "reconstructed-http", "delayed": True, "virtual": True}
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            started = time.monotonic()
+            now = time.time()
+            if now >= self._live_discovery or not self.live_book.market_ids():
+                self._refresh_live()
+                self._live_discovery = now + LIVE_DISCOVERY_SECONDS
+            self._poll_live()
+            if now >= self._prematch_discovery:
+                self._refresh_prematch()
+                self._prematch_discovery = now + PREMATCH_DISCOVERY_SECONDS
+            if now >= self._prematch_poll:
+                self._poll_prematch()
+                self._prematch_poll = now + PREMATCH_POLL_SECONDS
+            remaining = LIVE_POLL_SECONDS - (time.monotonic() - started)
+            if remaining > 0:
+                self._stop.wait(remaining)
+
+    def _refresh_live(self) -> None:
+        try:
+            key = self.http.resolve_key()
+            markets = _discover_live(self.bridge, key)
+        except (FetchError, CatalogueError, TypeError, ValueError) as exc:
+            _log(f"LIVE discovery failed ({exc})")
+            return
+        if markets:
+            self.live_book.replace_catalogue(markets)
+            _log(f"LIVE discovery markets={len(markets)}")
+        elif self.live_book.market_ids():
+            _log("LIVE empty discovery ignored; previous market ids kept")
+
+    def _poll_live(self) -> None:
+        try:
+            _apply(self.live_book, self.http, self.live_book.market_ids(), 8)
+        except FetchError as exc:
+            _log(f"LIVE poll failed ({exc})")
+
+    def _refresh_prematch(self) -> None:
+        try:
+            markets = discover_prematch(self.bridge)
+        except Exception as exc:
+            _log(f"PREMATCH discovery failed ({exc})")
+            return
+        if markets:
+            self.prematch_book.replace_catalogue(markets)
+
+    def _poll_prematch(self) -> None:
+        ids = self.prematch_book.market_ids()
+        if not ids:
+            return
+        try:
+            _apply(self.prematch_book, self.http, ids, PREMATCH_POLL_CHUNK)
+            _log(f"PREMATCH polled markets={len(ids)} chunk={PREMATCH_POLL_CHUNK}")
+        except FetchError as exc:
+            _log(f"PREMATCH poll failed ({exc})")
