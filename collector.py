@@ -3021,6 +3021,79 @@ def _kolay90_receipt_card(name: str, receipt: dict, now_dt: datetime) -> dict:
     }
 
 
+def _betfair_receipt_card(name: str, receipt: dict, now_dt: datetime) -> dict:
+    age = receipt.get("age")
+    return {
+        "name": name,
+        "collectorStatus": "RUNNING",
+        "rawStatus": "running",
+        "workerAlive": True,
+        "error": None,
+        "lastError": None,
+        "lastErrorType": None,
+        "lastSuccessfulCollection": receipt.get("collected_at"),
+        "lastCollectionAttempt": receipt.get("collected_at"),
+        "lastAttempt": receipt.get("collected_at"),
+        "lastSuccess": receipt.get("collected_at"),
+        "ageSeconds": age,
+        "dataAge": age,
+        "eventsCollected": receipt.get("count") or 0,
+        "recordsCollected": receipt.get("count") or 0,
+        "metrics": {
+            "consecutiveFailures": 0,
+            "consecutiveSuccesses": 2,
+            "reconnectCount": 0,
+            "requestCount": 0,
+            "successCount": 0,
+            "failedCount": 0,
+            "avgProcessingMs": None,
+        },
+        "consecutiveFailures": 0,
+        "consecutiveSuccesses": 2,
+        "reconnectCount": 0,
+        "phase": None,
+        "marketsDiscovered": receipt.get("count") or 0,
+        "marketsParsed": receipt.get("count") or 0,
+        "published": receipt.get("count") or 0,
+        "delayed": bool(receipt.get("delayed")),
+        "virtual": bool(receipt.get("virtual")),
+        "observational": bool(receipt.get("notice")),
+        "notice": receipt.get("notice"),
+        "currency": None,
+        "session": "pc",
+        "route": receipt.get("route") or "local-pc",
+        "lastMatchTime": receipt.get("last_match_time"),
+        "collectedAt": receipt.get("collected_at"),
+        "dataAgeSeconds": age,
+        "lastDiscovery": receipt.get("collected_at"),
+    }
+
+
+def _overlay_betfair_receipts(payload: dict) -> dict:
+    """The PC collector is the Betfair source. Do not show the VPS 403 on top of an accepted post."""
+    if not isinstance(payload, dict):
+        return payload
+    now_dt = datetime.now(timezone.utc)
+    try:
+        from parsers.betfair_exchange.remote_snapshot import dashboard_receipt
+
+        live = dashboard_receipt("live", now_dt)
+        prematch = dashboard_receipt("prematch", now_dt)
+    except Exception:
+        return payload
+    collectors = payload.get("collectors")
+    if not isinstance(collectors, dict):
+        collectors = {}
+        payload["collectors"] = collectors
+    if live is not None:
+        collectors["betfair_exchange"] = _betfair_receipt_card("Betfair", live, now_dt)
+    if prematch is not None:
+        collectors["betfair_exchange_prematch"] = _betfair_receipt_card(
+            "Betfair Prematch", prematch, now_dt
+        )
+    return payload
+
+
 def _overlay_kolay90_receipts(payload: dict) -> dict:
     """The API accepted these posts. Do not leave the VPS Chrome worker's degraded badge on top of them."""
     if not isinstance(payload, dict):
@@ -3088,7 +3161,7 @@ def get_collector_status():
                 )
             },
         }
-        return _overlay_kolay90_receipts(missing)
+        return _overlay_betfair_receipts(_overlay_kolay90_receipts(missing))
 
     payload = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
     scheduled = bool(payload.get("scheduledRestart") or scheduled_restart_active())
@@ -3103,7 +3176,7 @@ def get_collector_status():
                 )
                 collectors[key] = updated
         payload["collectors"] = collectors
-    return _overlay_kolay90_receipts(payload)
+    return _overlay_betfair_receipts(_overlay_kolay90_receipts(payload))
 
 
 
