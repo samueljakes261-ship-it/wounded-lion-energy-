@@ -104,40 +104,57 @@ def _catalogue_shape(payload) -> str:
     )
 
 
+def _payload_from(response) -> tuple[dict | None, list]:
+    text = response.text() if hasattr(response, "text") else ""
+    payload = json.loads(text) if text else None
+    parsed = []
+    if isinstance(payload, dict):
+        parsed = [market for market in parse_catalogue(payload) if not market.inplay]
+    return payload if isinstance(payload, dict) else None, parsed
+
+
 def _capture_page(session, url: str) -> list:
-    """Open one competition page and keep the richest facet search it fires."""
+    """Open one competition page and close it only after its market ids arrive."""
     page = session._opener()
-    found = []
+    found: list = []
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        deadline = time.time() + 12
-        while time.time() < deadline and not found:
-            try:
-                response = page.wait_for_event(
-                    "response",
-                    predicate=lambda item: "facet/v1/search" in (getattr(item, "url", "") or ""),
-                    timeout=4000,
-                )
-            except Exception:
-                break
-            text = response.text() if hasattr(response, "text") else ""
-            payload = json.loads(text) if text else None
-            shape = _catalogue_shape(payload)
-            parsed = []
-            if isinstance(payload, dict):
-                parsed = [market for market in parse_catalogue(payload) if not market.inplay]
-            _log(f"PREMATCH {url} search {shape} parsed={len(parsed)}")
-            if parsed:
-                found = parsed
-                break
-        if not found:
-            _log(f"PREMATCH {url} kept 0 markets")
+        # Listen before navigation. The search can finish during page load.
+        with page.expect_response(
+            lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
+            timeout=30000,
+        ) as first:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        payload, parsed = _payload_from(first.value)
+        _log(f"PREMATCH {url} search {_catalogue_shape(payload)} parsed={len(parsed)}")
+        if parsed:
+            found = parsed
+        else:
+            deadline = time.time() + 20
+            while time.time() < deadline and not found:
+                try:
+                    response = page.wait_for_event(
+                        "response",
+                        predicate=lambda item: "facet/v1/search" in (getattr(item, "url", "") or ""),
+                        timeout=5000,
+                    )
+                except Exception:
+                    continue
+                payload, parsed = _payload_from(response)
+                _log(f"PREMATCH {url} later search {_catalogue_shape(payload)} parsed={len(parsed)}")
+                if parsed:
+                    found = parsed
+                    break
+        if found:
+            _log(f"PREMATCH {url} intercepted marketids={len(found)}; closing tab")
+        else:
+            _log(f"PREMATCH {url} no market-id response; closing tab")
     except Exception as exc:
         _log(f"PREMATCH {url} did not yield a catalogue ({exc})")
-    try:
-        page.close()
-    except Exception:
-        pass
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
     return found
 
 
