@@ -90,26 +90,55 @@ def _discover_live(bridge: ChromeBridge, key: str) -> list:
     return flagged or markets
 
 
+def _catalogue_shape(payload) -> str:
+    if not isinstance(payload, dict):
+        return type(payload).__name__
+    attachments = payload.get("attachments")
+    if not isinstance(attachments, dict):
+        return "no attachments"
+    markets = attachments.get("markets")
+    events = attachments.get("events")
+    return (
+        f"markets={len(markets) if isinstance(markets, dict) else 0} "
+        f"events={len(events) if isinstance(events, dict) else 0}"
+    )
+
+
 def _capture_page(session, url: str) -> list:
+    """Open one competition page and keep the richest facet search it fires."""
     page = session._opener()
-    markets = []
+    found = []
     try:
-        with page.expect_response(
-            lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
-            timeout=20000,
-        ) as caught:
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        text = caught.value.text() if hasattr(caught.value, "text") else ""
-        payload = json.loads(text) if text else None
-        if isinstance(payload, dict):
-            markets = [market for market in parse_catalogue(payload) if not market.inplay]
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        deadline = time.time() + 12
+        while time.time() < deadline and not found:
+            try:
+                response = page.wait_for_event(
+                    "response",
+                    predicate=lambda item: "facet/v1/search" in (getattr(item, "url", "") or ""),
+                    timeout=4000,
+                )
+            except Exception:
+                break
+            text = response.text() if hasattr(response, "text") else ""
+            payload = json.loads(text) if text else None
+            shape = _catalogue_shape(payload)
+            parsed = []
+            if isinstance(payload, dict):
+                parsed = [market for market in parse_catalogue(payload) if not market.inplay]
+            _log(f"PREMATCH {url} search {shape} parsed={len(parsed)}")
+            if parsed:
+                found = parsed
+                break
+        if not found:
+            _log(f"PREMATCH {url} kept 0 markets")
     except Exception as exc:
         _log(f"PREMATCH {url} did not yield a catalogue ({exc})")
     try:
         page.close()
     except Exception:
         pass
-    return markets
+    return found
 
 
 def _competition_links_from_page(session) -> list[str]:
