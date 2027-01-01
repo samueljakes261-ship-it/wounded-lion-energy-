@@ -3074,23 +3074,41 @@ def _overlay_betfair_receipts(payload: dict) -> dict:
     if not isinstance(payload, dict):
         return payload
     now_dt = datetime.now(timezone.utc)
-    try:
-        from parsers.betfair_exchange.remote_snapshot import dashboard_receipt
-
-        live = dashboard_receipt("live", now_dt)
-        prematch = dashboard_receipt("prematch", now_dt)
-    except Exception:
-        return payload
     collectors = payload.get("collectors")
     if not isinstance(collectors, dict):
         collectors = {}
         payload["collectors"] = collectors
+    try:
+        from parsers.betfair_exchange.remote_snapshot import dashboard_receipt, snapshot_path
+
+        live = dashboard_receipt("live", now_dt)
+        prematch = dashboard_receipt("prematch", now_dt)
+        live_path = str(snapshot_path("live"))
+        prematch_path = str(snapshot_path("prematch"))
+    except Exception as exc:
+        for key, label in (
+            ("betfair_exchange", "Betfair"),
+            ("betfair_exchange_prematch", "Betfair Prematch"),
+        ):
+            row = dict(collectors.get(key) or {})
+            row["name"] = label
+            row["notice"] = f"snapshot overlay failed: {exc}"
+            collectors[key] = row
+        return payload
     if live is not None:
         collectors["betfair_exchange"] = _betfair_receipt_card("Betfair", live, now_dt)
+    else:
+        row = dict(collectors.get("betfair_exchange") or {})
+        row["notice"] = f"no fresh PC snapshot at {live_path}"
+        collectors["betfair_exchange"] = row
     if prematch is not None:
         collectors["betfair_exchange_prematch"] = _betfair_receipt_card(
             "Betfair Prematch", prematch, now_dt
         )
+    else:
+        row = dict(collectors.get("betfair_exchange_prematch") or {})
+        row["notice"] = f"no fresh PC snapshot at {prematch_path}"
+        collectors["betfair_exchange_prematch"] = row
     return payload
 
 
