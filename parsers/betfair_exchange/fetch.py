@@ -23,7 +23,7 @@ from parsers.betfair_exchange.constants import (
     exchange_proxy,
     route_name,
 )
-from parsers.betfair_exchange.urls import bymarket_url, facet_url, search_body
+from parsers.betfair_exchange.urls import bymarket_url, facet_url, prematch_bymarket_url, search_body
 
 _AK = re.compile(r"_ak=([A-Za-z0-9]+)")
 
@@ -152,8 +152,8 @@ class ExchangeTransport:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(lambda ids: self._one_batch(key, ids), batches))
 
-    def _one_batch(self, key: str, market_ids: list[str]) -> PriceBatch:
-        url = bymarket_url(key, market_ids)
+    def _one_batch(self, key: str, market_ids: list[str], *, prematch: bool = False) -> PriceBatch:
+        url = prematch_bymarket_url(key, market_ids) if prematch else bymarket_url(key, market_ids)
         try:
             if self._getter is not None:
                 body = self._getter(url)

@@ -9,6 +9,8 @@ from parsers.betfair_exchange.constants import (
     LOCALE,
     NAV_HOST,
     PRICE_HOST,
+    PREMATCH_LOCALE,
+    PREMATCH_PRICE_TYPES,
     PRICE_TYPES,
 )
 
@@ -18,20 +20,30 @@ def facet_url(app_key: str) -> str:
     return f"{NAV_HOST}/www/sports/navigation/facet/v1/search?{query}"
 
 
-def bymarket_url(app_key: str, market_ids: list[str]) -> str:
+def bymarket_url(app_key: str, market_ids: list[str], *, types: str | None = None, locale: str | None = None) -> str:
     query = urlencode(
         {
             "_ak": app_key,
             "alt": "json",
             "currencyCode": CURRENCY,
-            "locale": LOCALE,
+            "locale": locale or LOCALE,
             "marketIds": ",".join(market_ids),
             "rollupLimit": "10",
             "rollupModel": "STAKE",
-            "types": PRICE_TYPES,
+            "types": types or PRICE_TYPES,
         }
     )
     return f"{PRICE_HOST}/www/sports/exchange/readonly/v1/bymarket?{query}"
+
+
+def prematch_bymarket_url(app_key: str, market_ids: list[str]) -> str:
+    """Prematch poll. Same market ids, plus event and runner names."""
+    return bymarket_url(
+        app_key,
+        market_ids,
+        types=PREMATCH_PRICE_TYPES,
+        locale=PREMATCH_LOCALE,
+    )
 
 
 def _facet(kind: str, nxt: dict | None = None) -> dict:

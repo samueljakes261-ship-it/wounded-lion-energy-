@@ -31,6 +31,13 @@ MATCH_ODDS = "MATCH_ODDS"
 
 # The captured bymarket call asked for these three views and nothing else.
 PRICE_TYPES = "MARKET_STATE,RUNNER_STATE,RUNNER_EXCHANGE_PRICES_BEST"
+# Prematch poll asks for the same ladders plus the event and runner names.
+PREMATCH_PRICE_TYPES = (
+    "MARKET_STATE,MARKET_RATES,MARKET_DESCRIPTION,EVENT,"
+    "RUNNER_DESCRIPTION,RUNNER_STATE,RUNNER_EXCHANGE_PRICES_BEST,"
+    "RUNNER_METADATA,MARKET_LICENCE,MARKET_LINE_RANGE_INFO"
+)
+PREMATCH_LOCALE = "en_GB"
 
 # Eight market ids were sent together in the captured request.
 BATCH_SIZE = 8

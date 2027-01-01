@@ -116,6 +116,7 @@ class TeamNameNormalizer:
     # Meaningful club words (real, united, sporting, borussia) are absent.
     _CLUB_MARKERS = CLUB_SUFFIXES | {
         "as", "ud", "ca", "vfl", "spvgg", "sk", "ogc", "ssc", "ss",
+        "ms", "mc", "hapoel", "bnei", "maccabi",
     }
 
     # Leading linguistic articles and naming variants. One pass only, and

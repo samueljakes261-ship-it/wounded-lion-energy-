@@ -61,6 +61,16 @@ class ExchangeBook:
                 )
             self._markets = kept
 
+    def apply_names(self, markets: list[MarketInfo]) -> None:
+        """Fill fixture names from a rich prematch response. Keep other markets."""
+        with self._lock:
+            for market in markets:
+                previous = self._markets.get(market.market_id)
+                if previous is None:
+                    self._markets[market.market_id] = StoredMarket(info=market)
+                    continue
+                previous.info = market
+
     def apply_prices(self, payload_markets: list[MarketBook], currency: str | None, collected_at: datetime, failed_ids: set[str]) -> None:
         with self._lock:
             if currency:

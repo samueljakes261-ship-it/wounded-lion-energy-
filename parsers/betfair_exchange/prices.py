@@ -176,3 +176,62 @@ def _float(value) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def named_markets(payload) -> list[dict]:
+    """Event and runner names from a prematch bymarket body.
+
+    The price poll asks for EVENT and RUNNER_DESCRIPTION, so this body
+    carries the fixture name and each selection. Draw is the runner
+    named The Draw, or selection 58805. Priority 1 is home, 2 is away.
+    """
+    rows = []
+    if not isinstance(payload, dict):
+        return rows
+    for event_type in payload.get("eventTypes") or []:
+        if not isinstance(event_type, dict):
+            continue
+        for event in event_type.get("eventNodes") or []:
+            if not isinstance(event, dict):
+                continue
+            event_id = _int(event.get("eventId"))
+            info = event.get("event") if isinstance(event.get("event"), dict) else {}
+            event_name = str(info.get("eventName") or "").strip()
+            kickoff = info.get("openDate")
+            for node in event.get("marketNodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                description = node.get("description") if isinstance(node.get("description"), dict) else {}
+                if str(description.get("marketType") or "MATCH_ODDS") != "MATCH_ODDS":
+                    continue
+                runners = []
+                for runner in node.get("runners") or []:
+                    if not isinstance(runner, dict):
+                        continue
+                    selection_id = _int(runner.get("selectionId"))
+                    if selection_id is None:
+                        continue
+                    desc = runner.get("description") if isinstance(runner.get("description"), dict) else {}
+                    state = runner.get("state") if isinstance(runner.get("state"), dict) else {}
+                    runners.append(
+                        {
+                            "selection_id": selection_id,
+                            "name": str(desc.get("runnerName") or "").strip(),
+                            "sort_priority": _int(state.get("sortPriority")) or 0,
+                            "status": str(state.get("status") or ""),
+                        }
+                    )
+                if not runners:
+                    continue
+                rows.append(
+                    {
+                        "market_id": str(node.get("marketId") or ""),
+                        "event_id": event_id,
+                        "event_name": event_name,
+                        "kickoff": kickoff or description.get("marketTime"),
+                        "inplay": bool((node.get("state") or {}).get("inplay")),
+                        "status": str((node.get("state") or {}).get("status") or ""),
+                        "runners": runners,
+                    }
+                )
+    return rows

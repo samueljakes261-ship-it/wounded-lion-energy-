@@ -14,20 +14,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from parsers.betfair_exchange.book import ExchangeBook
-from parsers.betfair_exchange.catalogue import CatalogueError, parse_catalogue
+from parsers.betfair_exchange.catalogue import CatalogueError, MarketInfo, RunnerInfo, parse_catalogue
 from parsers.betfair_exchange.chrome_session import ChromeBridge
 from parsers.betfair_exchange.constants import INPLAY_PAGE_URL
 from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError
 from parsers.betfair_exchange.local_collector import _log
 from parsers.betfair_exchange.market_library import LIBRARY_PATH, load_markets, save_markets
-from parsers.betfair_exchange.prices import PriceError, parse_prices
+from parsers.betfair_exchange.prices import PriceError, named_markets, parse_prices
 from parsers.betfair_exchange.chrome_session import request_headers
 from parsers.betfair_exchange.urls import competition_search_body, facet_url, search_body
 
 LIVE_POLL_SECONDS = 1.5
 LIVE_DISCOVERY_SECONDS = 15.0
 PREMATCH_POLL_SECONDS = 180.0
-PREMATCH_DISCOVERY_SECONDS = 6 * 60
+PREMATCH_DISCOVERY_SECONDS = 30 * 60
 PREMATCH_BATCH = 5
 PREMATCH_POLL_CHUNK = 12
 LINKS_FILE = Path(__file__).with_name("competition_links.txt")
@@ -54,7 +54,62 @@ def load_competition_links() -> list[str]:
     return links
 
 
-def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: int) -> None:
+def _names_from_body(body: dict) -> list[MarketInfo]:
+    """Turn a rich prematch response into a catalogue the book can publish."""
+    from datetime import datetime, timezone
+
+    markets = []
+    for row in named_markets(body):
+        runners = {}
+        home = away = draw = None
+        for runner in row["runners"]:
+            name = runner["name"]
+            role = "DRAW" if name.lower() == "the draw" or runner["selection_id"] == 58805 else ""
+            if not role and runner["sort_priority"] == 1:
+                role = "HOME"
+                home = name
+            elif not role and runner["sort_priority"] == 2:
+                role = "AWAY"
+                away = name
+            if role == "DRAW":
+                draw = name
+            runners[runner["selection_id"]] = RunnerInfo(
+                selection_id=runner["selection_id"],
+                name=name,
+                role=role,
+                status=runner["status"],
+                handicap=0.0,
+                sort_priority=runner["sort_priority"],
+            )
+        if home is None or away is None or draw is None:
+            continue
+        kickoff = row["kickoff"]
+        try:
+            stamp = datetime.fromisoformat(str(kickoff).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        markets.append(
+            MarketInfo(
+                market_id=row["market_id"],
+                event_id=row["event_id"] or 0,
+                event_name=row["event_name"],
+                competition_id=None,
+                competition="",
+                home=home,
+                away=away,
+                kickoff=stamp,
+                inplay=row["inplay"],
+                status=row["status"],
+                market_type="MATCH_ODDS",
+                runners=runners,
+            )
+        )
+    return markets
+
+
+def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: int, *, prematch: bool = False) -> None:
     if not ids:
         return
     parsed = []
@@ -62,7 +117,11 @@ def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: i
     currency = None
     key = http.resolve_key()
     for offset in range(0, len(ids), chunk):
-        batch = http._one_batch(key, ids[offset : offset + chunk])
+        batch = http._one_batch(key, ids[offset : offset + chunk], prematch=prematch)
+        if prematch and batch is not None and isinstance(batch.body, dict):
+            named = _names_from_body(batch.body)
+            if named:
+                book.apply_names(named)
         if batch is None or batch.error or not isinstance(batch.body, dict):
             failed.update(batch.market_ids if batch else ids[offset : offset + chunk])
             continue
@@ -341,7 +400,7 @@ class CollectorLanes:
         if not ids:
             return
         try:
-            _apply(self.prematch_book, self.http, ids, PREMATCH_POLL_CHUNK)
+            _apply(self.prematch_book, self.http, ids, PREMATCH_POLL_CHUNK, prematch=True)
             _log(f"PREMATCH polled markets={len(ids)} chunk={PREMATCH_POLL_CHUNK}")
         except FetchError as exc:
             _log(f"PREMATCH poll failed ({exc})")
