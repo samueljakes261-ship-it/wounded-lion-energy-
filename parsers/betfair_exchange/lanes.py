@@ -27,7 +27,7 @@ from parsers.betfair_exchange.urls import competition_search_body, facet_url, se
 LIVE_POLL_SECONDS = 1.5
 LIVE_DISCOVERY_SECONDS = 15.0
 PREMATCH_POLL_SECONDS = 180.0
-PREMATCH_DISCOVERY_SECONDS = 20 * 60
+PREMATCH_DISCOVERY_SECONDS = 6 * 60
 PREMATCH_BATCH = 5
 PREMATCH_POLL_CHUNK = 12
 LINKS_FILE = Path(__file__).with_name("competition_links.txt")
