@@ -21,7 +21,8 @@ from parsers.betfair_exchange.fetch import ExchangeTransport, FetchError
 from parsers.betfair_exchange.local_collector import _log
 from parsers.betfair_exchange.market_library import LIBRARY_PATH, load_markets, save_markets
 from parsers.betfair_exchange.prices import PriceError, parse_prices
-from parsers.betfair_exchange.urls import facet_url, search_body
+from parsers.betfair_exchange.chrome_session import request_headers
+from parsers.betfair_exchange.urls import competition_search_body, facet_url, search_body
 
 LIVE_POLL_SECONDS = 1.5
 LIVE_DISCOVERY_SECONDS = 15.0
@@ -104,47 +105,61 @@ def _catalogue_shape(payload) -> str:
     )
 
 
-def _payload_from(response) -> tuple[dict | None, list]:
-    text = response.text() if hasattr(response, "text") else ""
-    payload = json.loads(text) if text else None
-    parsed = []
-    if isinstance(payload, dict):
-        parsed = [market for market in parse_catalogue(payload) if not market.inplay]
-    return payload if isinstance(payload, dict) else None, parsed
+def _competition_id(url: str) -> int | None:
+    tail = url.rstrip("/").rsplit("-", 1)[-1]
+    return int(tail) if tail.isdigit() else None
 
 
-def _capture_page(session, url: str) -> list:
-    """Open one competition page and close it only after its market ids arrive."""
-    page = session._opener()
+def _open_batch(session, urls: list[str]):
+    pages = []
+    for url in urls:
+        page = session._opener()
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        pages.append(page)
+        _log(f"PREMATCH tab open {url}")
+    return pages
+
+
+def _capture_open_page(session, page, url: str) -> list:
+    """Read market ids from an already open competition tab, then close it."""
     found: list = []
     try:
-        # Listen before navigation. The search can finish during page load.
-        with page.expect_response(
-            lambda response: "facet/v1/search" in (getattr(response, "url", "") or ""),
-            timeout=30000,
-        ) as first:
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        payload, parsed = _payload_from(first.value)
-        _log(f"PREMATCH {url} search {_catalogue_shape(payload)} parsed={len(parsed)}")
+        competition_id = _competition_id(url)
+        if competition_id is None:
+            _log(f"PREMATCH {url} has no competition id")
+            return found
+        key = session.app_key()
+        body = competition_search_body(competition_id)
+        headers = request_headers({"X-Application": key}, method="POST")
+        result = page.evaluate(
+            """async ({url, body, headers}) => {
+              const response = await fetch(url, {
+                method: "POST",
+                credentials: "include",
+                headers,
+                body: JSON.stringify(body)
+              });
+              return {status: response.status, text: await response.text()};
+            }""",
+            {"url": facet_url(key), "body": body, "headers": headers},
+        )
+        payload = None
+        if isinstance(result, dict) and result.get("text"):
+            payload = json.loads(result["text"])
+        parsed = []
+        if isinstance(payload, dict):
+            parsed = [market for market in parse_catalogue(payload) if not market.inplay]
+        _log(
+            f"PREMATCH {url} competition={competition_id} "
+            f"status={result.get('status') if isinstance(result, dict) else None} "
+            f"{_catalogue_shape(payload)} parsed={len(parsed)}"
+        )
         if parsed:
             found = parsed
-        else:
-            deadline = time.time() + 20
-            while time.time() < deadline and not found:
-                try:
-                    response = page.wait_for_event(
-                        "response",
-                        predicate=lambda item: "facet/v1/search" in (getattr(item, "url", "") or ""),
-                        timeout=5000,
-                    )
-                except Exception:
-                    continue
-                payload, parsed = _payload_from(response)
-                _log(f"PREMATCH {url} later search {_catalogue_shape(payload)} parsed={len(parsed)}")
-                if parsed:
-                    found = parsed
-                    break
-        if found:
             _log(f"PREMATCH {url} intercepted marketids={len(found)}; closing tab")
         else:
             _log(f"PREMATCH {url} no market-id response; closing tab")
@@ -153,6 +168,7 @@ def _capture_page(session, url: str) -> list:
     finally:
         try:
             page.close()
+            _log(f"PREMATCH tab closed {url}")
         except Exception:
             pass
     return found
@@ -202,8 +218,12 @@ def discover_prematch(bridge: ChromeBridge) -> list:
     for offset in range(0, len(links), PREMATCH_BATCH):
         batch = links[offset : offset + PREMATCH_BATCH]
         _log(f"PREMATCH opening batch {offset // PREMATCH_BATCH + 1} tabs={len(batch)}")
-        for url in batch:
-            for market in bridge.call(lambda session, link=url: _capture_page(session, link)):
+        pages = bridge.call(lambda session, links=batch: _open_batch(session, links), timeout=180)
+        for page, url in zip(pages or [], batch):
+            for market in bridge.call(
+                lambda session, open_page=page, link=url: _capture_open_page(session, open_page, link),
+                timeout=90,
+            ):
                 found[market.market_id] = market
         _log(f"PREMATCH batch closed, library={len(found)}")
     markets = list(found.values())

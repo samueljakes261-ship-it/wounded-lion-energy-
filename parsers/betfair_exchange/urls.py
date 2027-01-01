@@ -68,3 +68,11 @@ def search_body(*, in_play_only: bool) -> dict:
         "currencyCode": CURRENCY,
         "locale": LOCALE,
     }
+
+
+def competition_search_body(competition_id: int) -> dict:
+    """Match Odds catalogue for one competition page."""
+    body = search_body(in_play_only=False)
+    body["filter"]["competitionIds"] = [int(competition_id)]
+    body["filter"]["inPlayOnly"] = False
+    return body
