@@ -109,7 +109,101 @@ def _names_from_body(body: dict) -> list[MarketInfo]:
     return markets
 
 
-def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: int, *, prematch: bool = False) -> None:
+
+_FLAG_STATE = (
+    "status",
+    "inplay",
+    "betDelay",
+    "bspReconciled",
+    "complete",
+    "crossMatching",
+    "runnersVoidable",
+    "numberOfActiveRunners",
+    "numberOfRunners",
+    "numberOfWinners",
+)
+
+
+def market_flags(body: dict) -> dict:
+    """Flags only. Prices, sizes and matched totals are left out on purpose."""
+    found = {}
+    if not isinstance(body, dict):
+        return found
+    for event_type in body.get("eventTypes") or []:
+        if not isinstance(event_type, dict):
+            continue
+        for event in event_type.get("eventNodes") or []:
+            if not isinstance(event, dict):
+                continue
+            for node in event.get("marketNodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                market_id = str(node.get("marketId") or "")
+                if not market_id:
+                    continue
+                state = node.get("state") if isinstance(node.get("state"), dict) else {}
+                flags = {
+                    "delayed": node.get("isMarketDataDelayed") is True,
+                    "virtual": node.get("isMarketDataVirtual") is True,
+                    "indicative": body.get("indicative") if isinstance(body.get("indicative"), bool) else None,
+                }
+                for key in _FLAG_STATE:
+                    flags[key] = state.get(key)
+                runners = {}
+                for runner in node.get("runners") or []:
+                    if not isinstance(runner, dict) or runner.get("selectionId") is None:
+                        continue
+                    runner_state = runner.get("state") if isinstance(runner.get("state"), dict) else {}
+                    runners[str(runner.get("selectionId"))] = runner_state.get("status")
+                flags["runnerStatus"] = runners
+                found[market_id] = flags
+    return found
+
+
+def flag_report(previous: dict | None, current: dict, *, responses: int = 0) -> list[str]:
+    virtual = sum(1 for row in current.values() if row.get("virtual"))
+    non_virtual = len(current) - virtual
+    delayed = sum(1 for row in current.values() if row.get("delayed"))
+    lines = [
+        f"LIVE responses: {responses} bymarket response(s)",
+        f"LIVE markets: {len(current)} total, {virtual} virtual, {non_virtual} non-virtual, {delayed} delayed",
+    ]
+    if previous is None:
+        lines.append("LIVE flag changes: first response, no previous flags")
+        return lines
+    changes = []
+    for market_id in sorted(set(previous) | set(current)):
+        old = previous.get(market_id)
+        new = current.get(market_id)
+        if old is None:
+            changes.append(
+                f"  {market_id} appeared virtual={new.get('virtual')} "
+                f"delayed={new.get('delayed')} status={new.get('status')} inplay={new.get('inplay')}"
+            )
+            continue
+        if new is None:
+            changes.append(f"  {market_id} dropped")
+            continue
+        for key in ("delayed", "virtual", "indicative", *_FLAG_STATE):
+            if old.get(key) != new.get(key):
+                changes.append(f"  {market_id} {key} {old.get(key)} -> {new.get(key)}")
+        old_runners = old.get("runnerStatus") or {}
+        new_runners = new.get("runnerStatus") or {}
+        for selection_id in sorted(set(old_runners) | set(new_runners), key=str):
+            if old_runners.get(selection_id) != new_runners.get(selection_id):
+                changes.append(
+                    f"  {market_id} runner {selection_id} status "
+                    f"{old_runners.get(selection_id)} -> {new_runners.get(selection_id)}"
+                )
+    if changes:
+        lines.append("LIVE flag changes:")
+        lines.extend(changes)
+    else:
+        lines.append("LIVE flag changes: none")
+    return lines
+
+
+def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: int, *, prematch: bool = False, capture: list | None = None) -> None:
     if not ids:
         return
     parsed = []
@@ -136,6 +230,8 @@ def _apply(book: ExchangeBook, http: ExchangeTransport, ids: list[str], chunk: i
             book.unpublish(omitted)
         currency = payload.currency or currency
         parsed.extend(payload.markets)
+        if capture is not None:
+            capture.append(batch.body)
     book.apply_prices(parsed, currency, datetime.now(timezone.utc), failed)
     if failed:
         book.mark_failed(list(failed))
@@ -306,6 +402,7 @@ class CollectorLanes:
         self._prematch_discovery = 0.0
         self._prematch_poll = 0.0
         self._lock = threading.Lock()
+        self._live_flags = None
 
     def start(self) -> None:
         try:
@@ -381,10 +478,20 @@ class CollectorLanes:
             _log("LIVE empty discovery ignored; previous market ids kept")
 
     def _poll_live(self) -> None:
+        bodies = []
         try:
-            _apply(self.live_book, self.http, self.live_book.market_ids(), 8)
+            _apply(self.live_book, self.http, self.live_book.market_ids(), 8, capture=bodies)
         except FetchError as exc:
             _log(f"LIVE poll failed ({exc})")
+            return
+        current = {}
+        for body in bodies:
+            current.update(market_flags(body))
+        lines = flag_report(self._live_flags, current, responses=len(bodies))
+        self._live_flags = current
+        self.live_view.last_flag_report = lines
+        for line in lines:
+            _log(line)
 
     def _refresh_prematch(self) -> None:
         try:
