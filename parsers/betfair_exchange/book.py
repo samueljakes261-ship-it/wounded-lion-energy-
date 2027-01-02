@@ -151,33 +151,49 @@ class ExchangeBook:
         matches = []
         seen: set[str] = set()
         now = datetime.now(timezone.utc)
+        reasons: dict[str, int] = {}
+        samples: dict[str, str] = {}
         with self._lock:
             rows = list(self._markets.values())
         for stored in rows:
             book = stored.book
             if book is None or stored.price_error or stored.collected_at is None:
+                _count(reasons, "no book")
                 continue
             if max_age_seconds is not None:
                 age = (now - stored.collected_at).total_seconds()
                 if age > max_age_seconds:
+                    _count(reasons, "stale")
                     continue
             if stored.info.market_id in seen:
                 continue
-            if book.status not in {"OPEN", ""} or stored.info.status not in {"OPEN", ""}:
+            market_status = str(book.status or "").upper()
+            info_status = str(stored.info.status or "").upper()
+            if not lane_is_live and (market_status not in {"OPEN", ""} or info_status not in {"OPEN", ""}):
+                _count(reasons, f"status {market_status or '-'}/{info_status or '-'}")
+                continue
+            if lane_is_live and market_status == "CLOSED":
+                _count(reasons, "closed")
                 continue
             # The live book is already the in-play lane. Delayed and virtual
             # bymarket responses often leave state.inplay false, which used
             # to drop every priced live market before the VPS post.
             if not lane_is_live and book.inplay != want_inplay:
+                _count(reasons, "inplay")
                 continue
             currency = stored.currency or self._currency
-            if currency and currency != CURRENCY:
+            if currency and currency != CURRENCY and not lane_is_live:
+                _count(reasons, f"currency {currency}")
                 continue
+            if currency and currency != CURRENCY:
+                samples.setdefault("currency", str(currency))
             seen.add(stored.info.market_id)
+            priced_side = False
             for side, picker in (("BACK", best_back), ("LAY", best_lay)):
-                odds = _three_way(stored, book, picker)
+                odds = _three_way(stored, book, picker, allow_missing_status=lane_is_live)
                 if odds is None:
                     continue
+                priced_side = True
                 home, draw, away = odds
                 matches.append(
                     MatchOdds(
@@ -199,17 +215,34 @@ class ExchangeBook:
                         event_id=str(stored.info.event_id),
                     )
                 )
+            if not priced_side:
+                _count(reasons, "no complete 1x2")
+                samples.setdefault(
+                    "roles",
+                    ",".join(sorted({runner.role for runner in stored.info.runners.values()})) or "none",
+                )
+                samples.setdefault(
+                    "runner_status",
+                    ",".join(sorted({runner.status or "-" for runner in stored.info.runners.values()})) or "none",
+                )
+                samples.setdefault("market_status", f"{market_status or '-'}/{info_status or '-'}")
+        self.last_reject_reasons = reasons
+        self.last_reject_samples = samples
         return matches
 
 
-def _three_way(stored, book, picker) -> tuple[float, float, float] | None:
+def _count(reasons: dict[str, int], key: str) -> None:
+    reasons[key] = reasons.get(key, 0) + 1
+
+
+def _three_way(stored, book, picker, *, allow_missing_status: bool = False) -> tuple[float, float, float] | None:
     prices = []
     for role in ("HOME", "DRAW", "AWAY"):
         info = runners_role(stored.info.runners, role)
-        if info is None or (info.status and info.status != "ACTIVE"):
+        if info is None or (info.status and info.status != "ACTIVE" and not allow_missing_status):
             return None
         runner = book.runners.get(info.selection_id)
-        if runner is None or (runner.status and runner.status != "ACTIVE"):
+        if runner is None or (runner.status and runner.status != "ACTIVE" and not allow_missing_status):
             return None
         level = picker(runner)
         if level is None:

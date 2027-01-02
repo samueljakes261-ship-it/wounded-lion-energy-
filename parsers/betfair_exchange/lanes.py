@@ -431,11 +431,18 @@ class CollectorLanes:
     def live_matches(self):
         from parsers.betfair_exchange.constants import LIVE_QUOTE_MAX_AGE_SECONDS
 
-        return self.live_book.publishable(
+        matches = self.live_book.publishable(
             want_inplay=True,
             max_age_seconds=LIVE_QUOTE_MAX_AGE_SECONDS,
             lane_is_live=True,
         )
+        if not matches:
+            reasons = getattr(self.live_book, "last_reject_reasons", {}) or {}
+            samples = getattr(self.live_book, "last_reject_samples", {}) or {}
+            detail = ", ".join(f"{key}={count}" for key, count in reasons.items()) or "none"
+            sample = " ".join(f"{key}={value}" for key, value in samples.items())
+            _log(f"LIVE publish blocked: {detail}" + (f" [{sample}]" if sample else ""))
+        return matches
 
     def prematch_matches(self):
         from parsers.betfair_exchange.constants import PREMATCH_QUOTE_MAX_AGE_SECONDS
