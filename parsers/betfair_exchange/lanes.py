@@ -431,7 +431,11 @@ class CollectorLanes:
     def live_matches(self):
         from parsers.betfair_exchange.constants import LIVE_QUOTE_MAX_AGE_SECONDS
 
-        return self.live_book.publishable(want_inplay=True, max_age_seconds=LIVE_QUOTE_MAX_AGE_SECONDS)
+        return self.live_book.publishable(
+            want_inplay=True,
+            max_age_seconds=LIVE_QUOTE_MAX_AGE_SECONDS,
+            lane_is_live=True,
+        )
 
     def prematch_matches(self):
         from parsers.betfair_exchange.constants import PREMATCH_QUOTE_MAX_AGE_SECONDS

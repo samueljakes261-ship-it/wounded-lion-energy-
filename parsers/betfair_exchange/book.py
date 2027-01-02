@@ -145,6 +145,7 @@ class ExchangeBook:
         *,
         want_inplay: bool,
         max_age_seconds: float | None = None,
+        lane_is_live: bool = False,
     ) -> list[MatchOdds]:
         """Raw best back prices. Delayed and virtual books stay eligible."""
         matches = []
@@ -162,11 +163,15 @@ class ExchangeBook:
                     continue
             if stored.info.market_id in seen:
                 continue
-            if book.status != "OPEN" or stored.info.status not in {"OPEN", ""}:
+            if book.status not in {"OPEN", ""} or stored.info.status not in {"OPEN", ""}:
                 continue
-            if book.inplay != want_inplay:
+            # The live book is already the in-play lane. Delayed and virtual
+            # bymarket responses often leave state.inplay false, which used
+            # to drop every priced live market before the VPS post.
+            if not lane_is_live and book.inplay != want_inplay:
                 continue
-            if (stored.currency or self._currency) != CURRENCY:
+            currency = stored.currency or self._currency
+            if currency and currency != CURRENCY:
                 continue
             seen.add(stored.info.market_id)
             for side, picker in (("BACK", best_back), ("LAY", best_lay)):
@@ -201,10 +206,10 @@ def _three_way(stored, book, picker) -> tuple[float, float, float] | None:
     prices = []
     for role in ("HOME", "DRAW", "AWAY"):
         info = runners_role(stored.info.runners, role)
-        if info is None or info.status != "ACTIVE":
+        if info is None or (info.status and info.status != "ACTIVE"):
             return None
         runner = book.runners.get(info.selection_id)
-        if runner is None or runner.status != "ACTIVE":
+        if runner is None or (runner.status and runner.status != "ACTIVE"):
             return None
         level = picker(runner)
         if level is None:

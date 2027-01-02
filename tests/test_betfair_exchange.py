@@ -364,3 +364,21 @@ def test_failed_retry_removes_the_market_from_publication():
     assert book.publishable(want_inplay=False)
     book.mark_failed([markets[0].market_id])
     assert book.publishable(want_inplay=False) == []
+
+
+def test_live_lane_publishes_when_bymarket_inplay_flag_is_false():
+    book = ExchangeBook()
+    catalogue = _catalogue()
+    for market in catalogue:
+        market.inplay = True
+    book.replace_catalogue(catalogue)
+    payload = _prices()
+    for market in payload.markets:
+        market.inplay = False
+    book.apply_prices(payload.markets, payload.currency, datetime.now(timezone.utc), set())
+    blocked = book.publishable(want_inplay=True)
+    published = book.publishable(want_inplay=True, lane_is_live=True)
+    assert blocked == []
+    assert published
+    assert {match.feed_type for match in published} == {"live"}
+    assert {match.in_play for match in published} == {True}

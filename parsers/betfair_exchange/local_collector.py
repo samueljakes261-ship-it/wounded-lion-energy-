@@ -323,6 +323,7 @@ def transmit(matches, url: str, status: dict | None = None) -> bool:
             continue
         rows.append(match)
     if not rows:
+        _log("Betfair post skipped: no publishable matches")
         return False
     card = status or {}
     body = {
